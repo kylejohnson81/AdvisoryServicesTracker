@@ -10075,6 +10075,29 @@ function IspContractDetail({ contract, properties, supabaseClient, onClose, onCh
     if (onChanged) onChanged(); onClose();
   };
   const openPdf = async () => { try { await ispOpenPdf(supabaseClient, c); } catch (x) { setMsg(`Couldn't open the file: ${x.message}`); } };
+  // Contracts read in the Oct 31 catch-up batch were extracted without their
+  // file being stored. Attach the file here (or re-upload it in Import / Export,
+  // which matches it by content) and View PDF appears.
+  const attachRef = React.useRef(null);
+  const attachFile = async (e) => {
+    const f = e.target.files && e.target.files[0]; e.target.value = "";
+    if (!f) return;
+    const isWord = ispIsWord(f.name);
+    if (!isWord && !ispIsPdf(f.name) && f.type !== "application/pdf") { setMsg("Attach a PDF or Word file."); return; }
+    setBusy(true); setMsg("Attaching…");
+    try {
+      const buf = await f.arrayBuffer();
+      const hash = await ispFileHash(buf);
+      if (c.file_sha256 && hash !== c.file_sha256 && !window.confirm(`${f.name} isn't the same file that was read for this contract (${c.file_name}). Attach it anyway?`)) { setBusy(false); setMsg(null); return; }
+      const path = `isp/${c.property_code || "unpaired"}/${Date.now()}-${f.name.replace(/[^A-Za-z0-9._-]+/g, "_")}`;
+      const up = await supabaseClient.storage.from(ISP_BUCKET).upload(path, f, { contentType: isWord ? ispMimeOf(f.name) : "application/pdf", upsert: false });
+      if (up.error) throw new Error(`Upload failed: ${up.error.message}`);
+      const u = await supabaseClient.from("isp_contracts").update({ file_path: path, file_size: f.size, file_sha256: c.file_sha256 || hash }).eq("id", c.id).select().single();
+      if (u.error) { await supabaseClient.storage.from(ISP_BUCKET).remove([path]); throw new Error(u.error.message); }
+      setC(u.data); setMsg(`${isWord ? "Word file" : "PDF"} attached.`); if (onChanged) onChanged();
+    } catch (x) { setMsg(`Couldn't attach: ${x.message || x}`); }
+    setBusy(false);
+  };
 
   const groups = useMemo(() => {
     const g = new Map();
@@ -10115,6 +10138,11 @@ function IspContractDetail({ contract, properties, supabaseClient, onClose, onCh
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", margin: "6px 0 12px" }}>
           <IspStatusPill c={c} />
           {c.file_path && <button className="btn-ghost" onClick={openPdf} title={ispIsWord(c.file_name || c.file_path) ? "Word files download and open in Word" : undefined}>{ispIsWord(c.file_name || c.file_path) ? "Download Word file" : "View PDF"}</button>}
+          {!c.file_path && <>
+            <input ref={attachRef} type="file" accept=".pdf,.doc,.docx" style={{ display: "none" }} onChange={attachFile} />
+            <button className="btn-ghost" onClick={() => attachRef.current && attachRef.current.click()} disabled={busy} style={{ borderColor: "#b08a2e", color: "#ffd98a" }}
+              title={`The file for this contract was never stored. Attach ${c.file_name || "it"} to view it here.`}>Attach PDF</button>
+          </>}
           {st && onOpenLegislation && <button className="btn-ghost" onClick={() => onOpenLegislation(st)} title={`Open the Client Map on ${US_STATE_NAMES[st]} with its legislation`}>View {US_STATE_NAMES[st]} legislation →</button>}
           {!edit && <button className="btn-ghost" onClick={startEdit} disabled={busy}>Edit fields</button>}
           {c.status === "done" && <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 13 }}><input type="checkbox" checked={!!c.verified} disabled={busy} onChange={(e) => save({ verified: e.target.checked })} /> Verified against the {ispIsWord(c.file_name || c.file_path) ? "document" : "PDF"}</label>}
@@ -10123,6 +10151,7 @@ function IspContractDetail({ contract, properties, supabaseClient, onClose, onCh
           <button className="btn-ghost" onClick={remove} disabled={busy} style={{ color: "#ff8f86" }}>Delete</button>
         </div>
         {msg && <div style={{ fontSize: 13, color: /couldn|fail|isn't|error/i.test(msg) ? "#ff8f86" : undefined, marginBottom: 10 }}>{msg}</div>}
+        {!c.file_path && !msg && <div style={{ fontSize: 12.5, color: "#ffd98a", marginBottom: 10 }}>This contract was read from <b>{c.file_name || "its PDF"}</b>, but the file itself was never stored, so there's nothing to view. Attach it (or drag it onto this window) to get View PDF back.</div>}
         {c.status === "error" && <div className="banner" style={{ color: "#ffc7c1", marginBottom: 10 }}>{c.error}</div>}
 
         <div className="section-header">Tracker match</div>
