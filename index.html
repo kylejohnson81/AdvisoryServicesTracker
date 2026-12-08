@@ -760,6 +760,20 @@
 .proto-dash .c-g{color:var(--green)}
 .proto-dash .rt-table td{white-space:nowrap}
 .proto-dash .rt-table td.rt-wrap{white-space:normal;min-width:150px}
+.proto-dash .kpi-drill{cursor:pointer;transition:border-color .15s}
+.proto-dash .kpi-drill:hover,.proto-dash .kpi-drill:focus-visible{border-color:var(--line2,var(--blue));outline:none}
+.proto-dash .kpi .n.drill{color:#8ab8ff;opacity:0;transition:opacity .15s}
+.proto-dash .kpi-drill:hover .n.drill,.proto-dash .kpi-drill:focus-visible .n.drill{opacity:1}
+@media (hover:none){.proto-dash .kpi .n.drill{opacity:1}}
+.proto-dash .rt-chev{background:none;border:0;color:var(--mut);font-size:13px;padding:0 2px;cursor:pointer;line-height:1}
+.proto-dash tr.rt-open td{background:var(--card2)}
+.proto-dash tr.rt-drill>td{background:var(--inset);padding:6px 11px 12px}
+.proto-dash .rt-sub{font-size:12.5px;background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.proto-dash .rt-sub th{padding:6px 9px;font-size:12px}
+.proto-dash .rt-sub td{padding:6px 9px;white-space:nowrap}
+.proto-dash .rt-sub td.rt-wrap{white-space:normal;min-width:120px}
+.proto-dash .rt-sub tfoot td{border-top:1px solid var(--line);color:var(--mut);font-weight:600}
+.proto-dash .rt-table tfoot tr.rt-sum td{border-top:2px solid var(--line);font-weight:600;color:var(--mut)}
 .proto-dash .c-b{color:var(--blue)}
 .proto-dash .c-r{color:var(--red)}
 .proto-dash .c-a{color:var(--amber)}.c-b{color:var(--blue)}.c-a{color:var(--amber)}.c-r{color:var(--red)}.c-p{color:var(--purple)}
@@ -3323,6 +3337,10 @@ function BillingView({ properties, allProperties, onOpenProperty, onSetPaymentSt
   const [asOf, setAsOf] = useState(TODAY);
   const [legacy, setLegacy] = useState(false);
   const [showWarnings, setShowWarnings] = useState(false);
+  // Drill-down: property rows on Property totals that are expanded to show their invoice lines.
+  const [expanded, setExpanded] = useState(() => new Set());
+  const tableRef = React.useRef(null);
+  const toggleExpanded = (k) => setExpanded((prev) => { const n = new Set(prev); if (n.has(k)) n.delete(k); else n.add(k); return n; });
   const imp = billingImport && Array.isArray(billingImport.records) ? billingImport : null;
 
   // Invoiced = every Revenue Tracker line with an invoice date (any status).
@@ -3388,6 +3406,21 @@ function BillingView({ properties, allProperties, onOpenProperty, onSetPaymentSt
     );
   }
 
+  // Click a status tile: filter Property totals to that status and open every matching property's lines.
+  const drillToStatus = (filter) => {
+    setTab("totals"); setSearch("");
+    if (onStatusFilterChange) onStatusFilterChange(filter);
+    const hit = (r) => billingStatusMatches(filter, RT_STATUS_BUCKET[r.payment_status]);
+    setExpanded(new Set(propertyTotals.filter((x) => x.lines.some(hit)).map((x) => x.key)));
+    setTimeout(() => { if (tableRef.current) tableRef.current.scrollIntoView({ behavior: "smooth", block: "start" }); }, 50);
+  };
+  const filtering = (statusFilter && statusFilter !== "all") || !!q;
+  const visibleTotals = propertyTotals.filter((x) => x.lines.some(shown));
+  const visibleLines = visibleTotals.flatMap((x) => x.lines.filter(shown));
+  const visibleInvoiced = visibleLines.filter((l) => !l.synthetic);
+  const visibleSum = rtRound2(visibleLines.reduce((s, l) => s + (l.invoiced || 0), 0));
+  const allExpanded = visibleTotals.length > 0 && visibleTotals.every((x) => expanded.has(x.key));
+
   const statusPill = (st, days) => <span className={`pill ${RT_STATUS_PILL[st]}`} title={st === "Past due" ? `${days} days past due (net 30)` : st}>{RT_STATUS_LABEL[st]}{st === "Past due" && days ? ` · ${days}d` : ""}</span>;
   const nameCell = (label, tracker, eid, engagements) => (
     <td className={`rt-wrap${tracker ? " click" : ""}`} onClick={tracker ? (ev) => { ev.stopPropagation(); onOpenProperty(tracker); } : undefined} style={tracker ? { cursor: "pointer" } : undefined}>
@@ -3424,10 +3457,10 @@ function BillingView({ properties, allProperties, onOpenProperty, onSetPaymentSt
 
             <div className="kpis" style={{ marginTop: 12 }}>
               <div className="kpi"><div className="v">{rtMoney(agg.invoiced + agg.not_invoiced)}</div><div className="k">Contract total, {agg.properties} {agg.properties === 1 ? "property" : "properties"}</div><div className="n">{rtMoney(agg.invoiced)} invoiced to date</div></div>
-              <div className="kpi"><div className="v c-g">{rtMoney(agg.paid)}</div><div className="k">Paid</div></div>
-              <div className="kpi"><div className="v c-b">{rtMoney(agg.invoiced)}</div><div className="k">Invoiced</div><div className="n">Everything with an invoice date · {rtMoney(agg.current)} not yet due</div></div>
-              <div className="kpi"><div className="v c-r">{rtMoney(agg.past_due)}</div><div className="k">Overdue{agg.past_due_rows ? `, ${agg.past_due_rows} lines` : ""}</div></div>
-              <div className="kpi"><div className="v c-a">{rtMoney(agg.not_invoiced)}</div><div className="k">Pending</div><div className="n">Contracted, not yet invoiced</div></div>
+              <div className="kpi kpi-drill" role="button" tabIndex={0} title="Show the paid lines" onClick={() => drillToStatus("paid")} onKeyDown={(e) => e.key === "Enter" && drillToStatus("paid")}><div className="v c-g">{rtMoney(agg.paid)}</div><div className="k">Paid</div><div className="n drill">View lines ›</div></div>
+              <div className="kpi kpi-drill" role="button" tabIndex={0} title="Show the invoiced lines" onClick={() => drillToStatus("invoiced")} onKeyDown={(e) => e.key === "Enter" && drillToStatus("invoiced")}><div className="v c-b">{rtMoney(agg.invoiced)}</div><div className="k">Invoiced</div><div className="n">Everything with an invoice date · {rtMoney(agg.current)} not yet due</div><div className="n drill">View lines ›</div></div>
+              <div className="kpi kpi-drill" role="button" tabIndex={0} title="Show the overdue invoice lines" onClick={() => drillToStatus("overdue")} onKeyDown={(e) => e.key === "Enter" && drillToStatus("overdue")}><div className="v c-r">{rtMoney(agg.past_due)}</div><div className="k">Overdue{agg.past_due_rows ? `, ${agg.past_due_rows} lines` : ""}</div><div className="n drill">View lines ›</div></div>
+              <div className="kpi kpi-drill" role="button" tabIndex={0} title="Show what's contracted but not yet invoiced" onClick={() => drillToStatus("pending")} onKeyDown={(e) => e.key === "Enter" && drillToStatus("pending")}><div className="v c-a">{rtMoney(agg.not_invoiced)}</div><div className="k">Pending</div><div className="n">Contracted, not yet invoiced</div><div className="n drill">View lines ›</div></div>
             </div>
 
             <RtChecksPanel checks={checks} onOpenProperty={onOpenProperty} />
@@ -3441,34 +3474,84 @@ function BillingView({ properties, allProperties, onOpenProperty, onSetPaymentSt
             <div className="toolbar">
               <input type="text" placeholder="Search property, client, engagement ID or invoice #" value={search} onChange={(e) => setSearch(e.target.value)} style={{ minWidth: 320 }} aria-label="Search billing" />
               <BillingStatusSelect value={statusFilter} onChange={onStatusFilterChange} />
+              {tab === "totals" && visibleTotals.length > 0 && <button className="btn" onClick={() => setExpanded(allExpanded ? new Set() : new Set(visibleTotals.map((x) => x.key)))}>{allExpanded ? "Collapse all" : "Expand all"}</button>}
               <span className="sp" />
               <button className="btn" onClick={() => rtExport("csv", imp, split.contracted, asOf, split.excluded)} title="Every invoiced line; billing variances are marked in the billing_variance column">Export CSV</button>
               <button className="btn" onClick={() => rtExport("json", imp, split.contracted, asOf, split.excluded)}>Export JSON</button>
             </div>
 
-            <div className="tw">
+            <div className="tw" ref={tableRef}>
               {tab === "totals" ? (
                 <table className="rt-table">
-                  <thead><tr><th>Property</th><th>Client</th><th className="r">Lines</th><th className="r" title="Invoiced plus pending">Total</th><th className="r">Paid</th><th className="r">Outstanding</th><th className="r">Greystar invoiced</th><th className="r" title="Contracted on Advisory Contracts, not yet invoiced">Pending</th><th className="r">ROVR paid</th><th className="r">ROVR pending</th><th>Status</th></tr></thead>
+                  <thead><tr><th style={{ width: 28 }} aria-label="Expand" /><th>Property</th><th>Client</th><th className="r" title={filtering ? "Lines matching the filter, of all invoiced lines" : "Invoiced lines"}>Lines</th><th className="r" title="Invoiced plus pending">Total</th><th className="r">Paid</th><th className="r">Outstanding</th><th className="r">Greystar invoiced</th><th className="r" title="Contracted on Advisory Contracts, not yet invoiced">Pending</th><th className="r">ROVR paid</th><th className="r">ROVR pending</th><th>Status</th></tr></thead>
                   <tbody>
-                    {propertyTotals.filter((x) => x.lines.some(shown)).length === 0 ? (
-                      <tr><td colSpan={11} style={{ color: "var(--mut)" }}>No properties match.</td></tr>
-                    ) : propertyTotals.filter((x) => x.lines.some(shown)).map((x) => (
-                      <tr key={x.key} className={x.tracker ? "click" : ""} onClick={x.tracker ? () => onOpenProperty(x.tracker) : undefined}>
-                        {nameCell(x.property, x.tracker, x.key, x.engagements)}
-                        <td className="rt-wrap">{x.client || "—"}</td>
-                        <td className="r">{x.lines.filter((l) => !l.synthetic).length}</td>
-                        <td className="r">{rtMoney(x.total)}</td>
-                        <td className="r">{rtMoney(x.paid)}</td>
-                        <td className="r">{rtMoney(x.outstanding)}</td>
-                        <td className="r">{rtMoney(x.invoicedOnly)}</td>
-                        <td className="r">{x.pending ? rtMoney(x.pending) : "—"}</td>
-                        <td className="r">{rtMoney(x.rovr_paid)}</td>
-                        <td className="r">{rtMoney(x.rovr_pending)}</td>
-                        <td>{statusPill(x.status, x.maxDays)}</td>
-                      </tr>
-                    ))}
+                    {visibleTotals.length === 0 ? (
+                      <tr><td colSpan={12} style={{ color: "var(--mut)" }}>No properties match.</td></tr>
+                    ) : visibleTotals.map((x) => {
+                      const open = expanded.has(x.key);
+                      const lines = x.lines.filter(shown);
+                      const invoicedCount = x.lines.filter((l) => !l.synthetic).length;
+                      const matchCount = lines.filter((l) => !l.synthetic).length;
+                      return (
+                        <React.Fragment key={x.key}>
+                          <tr className={`click${open ? " rt-open" : ""}`} onClick={() => toggleExpanded(x.key)} title={open ? "Hide invoice lines" : "Show invoice lines"}>
+                            <td><button className="rt-chev" aria-expanded={open} aria-label={open ? "Hide invoice lines" : "Show invoice lines"} onClick={(ev) => { ev.stopPropagation(); toggleExpanded(x.key); }}>{open ? "▾" : "▸"}</button></td>
+                            {nameCell(x.property, x.tracker, x.key, x.engagements)}
+                            <td className="rt-wrap">{x.client || "—"}</td>
+                            <td className="r">{filtering && matchCount !== invoicedCount ? <span title={`${matchCount} of ${invoicedCount} invoiced lines match the filter`}>{matchCount}<span style={{ color: "var(--dim)" }}> of {invoicedCount}</span></span> : invoicedCount}</td>
+                            <td className="r">{rtMoney(x.total)}</td>
+                            <td className="r">{rtMoney(x.paid)}</td>
+                            <td className="r">{rtMoney(x.outstanding)}</td>
+                            <td className="r">{rtMoney(x.invoicedOnly)}</td>
+                            <td className="r">{x.pending ? rtMoney(x.pending) : "—"}</td>
+                            <td className="r">{rtMoney(x.rovr_paid)}</td>
+                            <td className="r">{rtMoney(x.rovr_pending)}</td>
+                            <td>{statusPill(x.status, x.maxDays)}</td>
+                          </tr>
+                          {open && (
+                            <tr className="rt-drill"><td />
+                              <td colSpan={11}>
+                                <table className="rt-sub">
+                                  <thead><tr><th>Service</th><th>Milestone</th><th>Invoice #</th><th>Invoice date</th><th>Due date</th><th className="r">Days past due</th><th>Paid date</th><th className="r">Amount</th><th className="r">Outstanding</th><th>Status</th></tr></thead>
+                                  <tbody>
+                                    {lines.map((r) => {
+                                      const due = r.invoice_date ? addDays(r.invoice_date, NET_TERMS_DAYS) : null;
+                                      return (
+                                        <tr key={r.source_row} title={r.warnings.length ? r.warnings.join("\n") : (r.synthetic ? "From Advisory Contracts" : `Revenue Tracker row ${r.source_row}`)}>
+                                          <td className="rt-wrap">{(RT_TABS.find((t) => t.bucket === String(r.service_bucket).toLowerCase()) || {}).label || r.service_bucket || "—"}</td>
+                                          <td className="rt-wrap">{r.billing_milestone || "—"}{r.warnings.length > 0 && <span className="t-chip t-old" style={{ marginLeft: 6 }} title={r.warnings.join("\n")}>!</span>}</td>
+                                          <td>{r.synthetic ? <span style={{ color: "var(--mut)" }}>From Advisory Contracts</span> : (r.invoice_number || "—")}{r.engagement_id ? <span className="id" style={{ opacity: 0.6, marginLeft: 6 }}>{r.engagement_id}</span> : null}</td>
+                                          <td>{r.invoice_date ? fmtDate(r.invoice_date) : "—"}</td>
+                                          <td>{due ? fmtDate(due) : "—"}</td>
+                                          <td className={`r${r.days_past_due > 0 ? " c-r" : ""}`}>{r.days_past_due > 0 ? r.days_past_due : "—"}</td>
+                                          <td>{r.paid_date ? fmtDate(r.paid_date) : "—"}</td>
+                                          <td className="r">{rtMoney(r.invoiced)}</td>
+                                          <td className="r">{rtMoney(r.outstanding)}</td>
+                                          <td>{statusPill(r.payment_status, r.days_past_due)}</td>
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                  {lines.length > 1 && (
+                                    <tfoot><tr><td colSpan={7}>{lines.length} {lines.length === 1 ? "line" : "lines"}{filtering ? " matching the filter" : ""}</td><td className="r">{rtMoney(rtRound2(lines.reduce((s, l) => s + (l.invoiced || 0), 0)))}</td><td className="r">{rtMoney(rtRound2(lines.reduce((s, l) => s + (l.outstanding || 0), 0)))}</td><td /></tr></tfoot>
+                                  )}
+                                </table>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
                   </tbody>
+                  {filtering && visibleTotals.length > 0 && (
+                    <tfoot><tr className="rt-sum">
+                      <td />
+                      <td colSpan={2}>Matching the filter: {visibleTotals.length} {visibleTotals.length === 1 ? "property" : "properties"}</td>
+                      <td className="r">{visibleInvoiced.length}</td>
+                      <td className="r" colSpan={4} style={{ textAlign: "right" }}>{rtMoney(visibleSum)} on the matching lines</td>
+                      <td colSpan={4} />
+                    </tr></tfoot>
+                  )}
                 </table>
               ) : (
                 <table className="rt-table">
