@@ -618,6 +618,12 @@
         .rfps-send-head { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; }
         .rfps-record > summary { list-style: revert; }
         .rfps-upl { border: 1px dashed rgba(140,200,255,.35); border-radius: 6px; padding: 6px 8px; margin: 6px 0; }
+        .rfpm-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 4px 16px; }
+        .rfpm-legis { border: 1px solid rgba(255,217,138,.25); border-radius: 6px; padding: 6px 8px; margin-top: 8px; font-size: 12px; }
+        .rfpm-flag { padding: 3px 0 3px 8px; border-left: 2px solid rgba(255,255,255,.15); margin-top: 4px; }
+        .rfpm-flag.hi { border-left-color: #ffb86b; } .rfpm-flag.watch { opacity: .75; }
+        .rfpm-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; }
+        .rfpm-chart > div:last-child { background: #fff; border-radius: 6px; padding: 6px; }
         .rfpm-bar { height: 8px; background: rgba(255,255,255,.06); border-radius: 4px; overflow: hidden; }
         .rfpm-bar > span { display: block; height: 100%; border-radius: 4px; }
         .cl2-link { background: none; border: 0; padding: 0; color: #8cc8ff; cursor: pointer; font: inherit; font-size: 12px; white-space: nowrap; text-decoration: underline; }
@@ -6731,7 +6737,8 @@ async function rfpExportConsolidated(supabaseClient, property, proposals) {
   const summary = Object.keys(sheets).find((n) => Object.values(sheets[n]).some((v) => /PROPOSAL SUMMARY/i.test(String(v))));
   if (!summary) throw new Error("The analysis template has no PROPOSAL SUMMARY tab.");
   const a = (property.program || {}).attributes || {};
-  const inputs = { ...rfpModelDefaults(property, m.data), address: a.Address, city: a.City, state: a.State, zip: a.Zip };
+  const mi = rfpmInputs(m.data, property);
+  const inputs = { ...mi, resident_fee: mi.resident_rate, address: a.Address, city: a.City, state: a.State, zip: a.Zip };
   const list = (proposals || []).filter((p) => p.property_code === property.code && !["declined", "not_pursued"].includes(p.status))
     .sort((x, y) => String(x.provider || "").localeCompare(String(y.provider || "")));
   if (!list.length) throw new Error("No provider proposals to export.");
@@ -6743,60 +6750,398 @@ async function rfpExportConsolidated(supabaseClient, property, proposals) {
   return list.length;
 }
 
+// ---- RFP economic model: month-by-month projection per provider and scenario ----
+// Model inputs (rfp_model_inputs): every field is editable per property.
+const RFPM_DEFAULTS = {
+  resident_rate: 70,              // $/unit/mo billed to residents (1 Gig standard)
+  resident_rate_escalator_pct: 0, // annual increase on the resident rate
+  escalator_mode: "proposed",     // "proposed" (each provider's own cap) or "negotiated"
+  negotiated_escalator_pct: 3,    // the team's usual negotiated cap
+  stabilized_occupancy_pct: 95,
+  lease_up: false,                // new construction: occupancy starts at 0 and leases up
+  lease_up_units_per_month: 25,   // leasing velocity
+  stabilized_penetration_pct: 100,// share of occupied units billed (bulk = 100%; opt-out states lower)
+  adoption_ramp_months: 0,        // months for penetration to reach stabilized (0 = immediate)
+  include_backup_circuit: false,
+  office_reduction_monthly: 0,
+  horizon_years: 10,              // analysis length for the no-financing scenario
+  discount_rate_pct: 8,
+  cap_rate: 0.05,
+};
+function rfpmInputs(row, property) {
+  const a = ((property && property.program) || {}).attributes || {};
+  const r = row || {};
+  const pick = (k) => (r[k] != null && r[k] !== "" ? r[k] : RFPM_DEFAULTS[k]);
+  const units = Number(r.units || a["Contract Units"] || a.Units) || 0;
+  const isNew = /new|construct|develop|lease/i.test(String(a["Project Type"] || ""));
+  return {
+    units, resident_rate: Number(r.resident_rate != null ? r.resident_rate : (r.resident_fee != null ? r.resident_fee : RFPM_DEFAULTS.resident_rate)),
+    resident_rate_escalator_pct: Number(pick("resident_rate_escalator_pct")), escalator_mode: pick("escalator_mode"), negotiated_escalator_pct: Number(pick("negotiated_escalator_pct")),
+    stabilized_occupancy_pct: Number(pick("stabilized_occupancy_pct")), lease_up: r.lease_up != null ? !!r.lease_up : isNew,
+    lease_up_units_per_month: Number(pick("lease_up_units_per_month")), stabilized_penetration_pct: Number(pick("stabilized_penetration_pct")),
+    adoption_ramp_months: Number(pick("adoption_ramp_months")), include_backup_circuit: !!pick("include_backup_circuit"),
+    office_reduction_monthly: Number(pick("office_reduction_monthly")), horizon_years: Number(pick("horizon_years")), discount_rate_pct: Number(pick("discount_rate_pct")),
+    cap_rate: Number(pick("cap_rate")),
+  };
+}
+// How a provider ramps its charges during lease-up, from its ramp text.
+// "20%, 40%, 60%, 80%, 100%" (by quarter) -> quarterly steps; "12 Months" -> billed on occupied units for 12 months; nothing -> full from month 1.
+function rfpmRamp(text) {
+  const t = String(text || "");
+  const pcts = [...t.matchAll(/(\d{1,3})\s*%/g)].map((m) => Number(m[1]) / 100).filter((x) => x > 0 && x <= 1);
+  if (pcts.length >= 2) { const per = /month/i.test(t) && !/quarter/i.test(t) ? 1 : 3; return { kind: "steps", steps: pcts, per, label: `${pcts.map((x) => `${Math.round(x * 100)}%`).join(" / ")} by ${per === 3 ? "quarter" : "month"}` }; }
+  const mo = t.match(/(\d+)\s*(month|mo)/i);
+  if (mo) return { kind: "occupied", months: Number(mo[1]), label: `Billed on occupied units for ${mo[1]} months` };
+  return { kind: "none", label: "No ramp" };
+}
+function rfpmRampFactor(ramp, m, occShare) {
+  if (ramp.kind === "steps") { const i = Math.floor((m - 1) / ramp.per); return i < ramp.steps.length ? ramp.steps[i] : 1; }
+  if (ramp.kind === "occupied") return m <= ramp.months ? Math.min(1, occShare) : 1;
+  return 1;
+}
+// scenario: "none" (owner funds capex, pays the no-financing monthly rate) or 5 / 7 / 10 (100% provider-funded at that term)
+function rfpmProject(p, inp, scenario) {
+  const fin = scenario !== "none";
+  const pay = fin ? p[`financed_${scenario}yr_per_unit`] : null;
+  const opex = p.opex_per_unit != null ? Number(p.opex_per_unit) : (p.bulk_rate_amount != null ? Number(p.bulk_rate_amount) : null);
+  if (fin && pay == null) return { available: false, reason: `No ${scenario}-year financed rate proposed` };
+  if (!fin && opex == null) return { available: false, reason: "No monthly rate proposed" };
+  const capex = fin ? 0 : (p.capex_total != null ? Number(p.capex_total) : null);
+  const years = fin ? Number(scenario) : inp.horizon_years, months = years * 12;
+  const U = inp.units, stabOcc = U * inp.stabilized_occupancy_pct / 100;
+  const proposedEsc = p.escalator_pct != null ? Number(p.escalator_pct) : null;
+  const esc = inp.escalator_mode === "negotiated" ? inp.negotiated_escalator_pct : (proposedEsc != null ? proposedEsc : inp.negotiated_escalator_pct);
+  const ramp = fin ? { kind: "none", label: "None (financed payment)" } : rfpmRamp(p.ramp_up);
+  const circuit = p.circuit_cost_per_unit != null ? Number(p.circuit_cost_per_unit) : null, support = p.support_fee_per_unit != null ? Number(p.support_fee_per_unit) : null;
+  const split = !fin && circuit != null && support != null;
+  const backup = inp.include_backup_circuit && p.backup_circuit_per_unit != null ? Number(p.backup_circuit_per_unit) : 0;
+  const rows = []; let cum = -(capex || 0), payback = null, wentNeg = !!capex, npv = -(capex || 0);
+  const r = inp.discount_rate_pct / 100 / 12;
+  for (let m = 1; m <= months; m++) {
+    const y = Math.ceil(m / 12), escF = Math.pow(1 + esc / 100, y - 1), resF = Math.pow(1 + inp.resident_rate_escalator_pct / 100, y - 1);
+    const occ = inp.lease_up ? Math.min(stabOcc, inp.lease_up_units_per_month * m) : stabOcc;
+    const pen = (inp.adoption_ramp_months > 0 ? Math.min(1, m / inp.adoption_ramp_months) : 1) * inp.stabilized_penetration_pct / 100;
+    const billed = occ * pen;
+    const revenue = billed * inp.resident_rate * resF;
+    let cost;
+    if (fin) cost = U * Number(pay) * escF;
+    else {
+      const f = rfpmRampFactor(ramp, m, U ? occ / U : 1);
+      cost = split ? U * circuit * escF + U * support * f * escF : U * opex * escF;
+    }
+    cost += U * backup * escF;
+    const net = revenue - cost + inp.office_reduction_monthly;
+    cum += net; npv += net / Math.pow(1 + r, m);
+    if (cum < 0) wentNeg = true;
+    if (payback == null && wentNeg && cum >= 0) payback = m;
+    rows.push({ m, y, occ, billed, pen, revenue, cost, net, cum });
+  }
+  if (!wentNeg) payback = 0;
+  const yearsArr = [];
+  for (let y = 1; y <= years; y++) {
+    const rs = rows.filter((x) => x.y === y);
+    yearsArr.push({ y, revenue: rs.reduce((a, b) => a + b.revenue, 0), cost: rs.reduce((a, b) => a + b.cost, 0), net: rs.reduce((a, b) => a + b.net, 0),
+      billedAvg: rs.reduce((a, b) => a + b.billed, 0) / rs.length, occAvg: rs.reduce((a, b) => a + b.occ, 0) / rs.length, cumEnd: rs[rs.length - 1].cum });
+  }
+  const totalRevenue = rows.reduce((a, b) => a + b.revenue, 0), totalCost = rows.reduce((a, b) => a + b.cost, 0);
+  const profit = totalRevenue - totalCost + inp.office_reduction_monthly * months - (capex || 0);
+  const stabNoi = yearsArr[yearsArr.length - 1].net;
+  const irr = capex ? rfpmIrr([-capex, ...rows.map((x) => x.net)]) : null;
+  return {
+    available: true, scenario, years, capex, esc, escSource: inp.escalator_mode === "negotiated" ? "negotiated" : (proposedEsc != null ? "proposed" : "assumed (not proposed)"),
+    ramp, rampApplied: !fin && ramp.kind !== "none" && split, rampSkipped: !fin && ramp.kind !== "none" && !split,
+    noCapex: !fin && capex == null,
+    rows, yearsArr, totalRevenue, totalCost, profit, roi: capex ? profit / capex : null, payback, npv, irr: irr == null ? null : irr * 12,
+    stabNoi, value: inp.cap_rate > 0 ? stabNoi / inp.cap_rate : null, year1Penetration: yearsArr[0].billedAvg / (U || 1),
+  };
+}
+function rfpmIrr(flows) {
+  const f = (rate) => flows.reduce((a, c, i) => a + c / Math.pow(1 + rate, i), 0);
+  let lo = -0.99, hi = 1;
+  if (f(lo) * f(hi) > 0) return null;
+  for (let i = 0; i < 200; i++) { const mid = (lo + hi) / 2; if (f(lo) * f(mid) <= 0) hi = mid; else lo = mid; }
+  return (lo + hi) / 2;
+}
+// Legislation tracker items that touch this property, with what each means for the bid.
+const RFPM_ACTIVE = /enacted|in effect|passed/i, RFPM_WATCH = /pending|proposed|watch|carried/i;
+function rfpmLegisFlags(items, state, city) {
+  const st = String(state || "").toUpperCase(), c = String(city || "").toLowerCase().trim();
+  const out = [];
+  (items || []).forEach((i) => {
+    if (/failed/i.test(i.status || "")) return;
+    const lvl = String(i.level || ""), j = String(i.jurisdiction || "").toLowerCase();
+    let applies = false, check = false;
+    if (lvl === "Federal") applies = true;
+    else if (String(i.state || "").toUpperCase() !== st) return;
+    else if (lvl === "State") applies = true;
+    else if (lvl === "City") applies = !!c && (j === c || j.includes(c) || c.includes(j));
+    else check = true; // county: confirm the property is in it
+    if (!applies && !check) return;
+    const active = RFPM_ACTIVE.test(i.status || ""), watch = RFPM_WATCH.test(i.status || "");
+    const cat = String(i.category || "");
+    let effect = null, adjust = null;
+    if (/opt-?out/i.test(cat) && active) { effect = "Residents can opt out of the bulk charge: model a stabilized penetration below 100% (team standard 80%)."; adjust = { stabilized_penetration_pct: 80 }; }
+    else if (/opt-?in/i.test(i.title || "") && active) effect = "Optional services need resident opt-in: set penetration to the expected opt-in rate.";
+    else if (/fee caps/i.test(cat) && active) effect = "Resident charge may be capped at cost or limited markup: check the resident rate against the provider cost before bidding.";
+    else if (/mandatory access/i.test(cat) && active) effect = "Other providers may have a right to serve residents: weigh exclusivity and expected take rate.";
+    else if (/all-in/i.test(cat) && active) effect = "Mandatory internet fee must be included in advertised rent.";
+    else if (watch) effect = "Pending: watch; no change to the model yet.";
+    out.push({ id: i.id, measure: i.measure, title: i.title, jurisdiction: i.jurisdiction, level: lvl, status: i.status, impact: i.impact, category: cat,
+      effective: i.effective, summary: i.summary, bulkImpact: i.bulkImpact, effect, adjust, active, watch, countyCheck: check });
+  });
+  const rank = (f) => (f.adjust ? 0 : f.active && f.impact === "High" ? 1 : f.active ? 2 : 3);
+  return out.sort((a, b) => rank(a) - rank(b));
+}
+
+// ---- RFP model in RFP Details: inputs, legislation flags, scenarios, charts, PDF report ----
+const RFPM_SCEN = [["none", "No financing"], [5, "5-yr financed"], [7, "7-yr financed"], [10, "10-yr financed"]];
+const RFPM_COLORS = ["#2f6fdf", "#e07b39", "#2aa876", "#a05bd6", "#d6455d", "#1fa3b3", "#8a6d1f", "#5b6b7f", "#c2457f", "#3d8b3d", "#7a4fd1", "#b5651d"];
+const rfpm$ = (n, d) => (n == null || !isFinite(n) ? "—" : `${n < 0 ? "-" : ""}$${Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: d || 0, maximumFractionDigits: d || 0 })}`);
+const rfpmPct = (n, d) => (n == null || !isFinite(n) ? "—" : `${(n * 100).toFixed(d == null ? 1 : d)}%`);
+const rfpmPay = (m) => (m == null ? "Not within term" : m === 0 ? "Immediate" : `${Math.floor(m / 12) ? `${Math.floor(m / 12)} yr ` : ""}${m % 12 ? `${m % 12} mo` : ""}`.trim());
+const rfpmEscH = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+// line chart as an SVG string. series: [{ name, color, points:[[x,y]] }]
+function rfpmLineSvg(series, opts) {
+  const W = opts.w || 680, H = opts.h || 260, L = 64, R = 14, T = 14, B = 34;
+  const xs = series.flatMap((s) => s.points.map((p) => p[0])), ys = series.flatMap((s) => s.points.map((p) => p[1]));
+  if (!xs.length) return "";
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(0, ...ys), y1 = Math.max(0, ...ys) || 1;
+  const sx = (x) => L + (x - x0) / ((x1 - x0) || 1) * (W - L - R), sy = (y) => T + (y1 - y) / ((y1 - y0) || 1) * (H - T - B);
+  const ticks = 5, grid = [];
+  for (let i = 0; i <= ticks; i++) { const v = y0 + (y1 - y0) * i / ticks; grid.push(`<line x1="${L}" x2="${W - R}" y1="${sy(v)}" y2="${sy(v)}" stroke="#e3e7ee"/><text x="${L - 6}" y="${sy(v) + 4}" text-anchor="end" font-size="10" fill="#5b6575">${opts.fmtY ? opts.fmtY(v) : Math.round(v)}</text>`); }
+  const xt = []; const step = opts.xStep || Math.max(1, Math.round((x1 - x0) / 10));
+  for (let x = x0; x <= x1; x += step) xt.push(`<text x="${sx(x)}" y="${H - B + 16}" text-anchor="middle" font-size="10" fill="#5b6575">${opts.fmtX ? opts.fmtX(x) : x}</text>`);
+  const zero = y0 < 0 ? `<line x1="${L}" x2="${W - R}" y1="${sy(0)}" y2="${sy(0)}" stroke="#9aa3b2" stroke-dasharray="4 3"/>` : "";
+  const lines = series.map((s) => `<polyline fill="none" stroke="${s.color}" stroke-width="2.2" points="${s.points.map((p) => `${sx(p[0]).toFixed(1)},${sy(p[1]).toFixed(1)}`).join(" ")}"/>`).join("");
+  const legend = series.map((s, i) => `<g transform="translate(${L + i * 130},${H + 10})"><rect width="10" height="10" y="-9" fill="${s.color}" rx="2"/><text x="14" font-size="10.5" fill="#26303d">${rfpmEscH(s.name)}</text></g>`).join("");
+  return `<svg viewBox="0 0 ${W} ${H + 18}" width="100%" xmlns="http://www.w3.org/2000/svg">${grid.join("")}${zero}${xt.join("")}${lines}${legend}${opts.xLabel ? `<text x="${W - R}" y="${H - B + 30}" text-anchor="end" font-size="9.5" fill="#5b6575">${opts.xLabel}</text>` : ""}</svg>`;
+}
+// grouped bars. groups: [{ label, bars:[{ name, color, v }] }]
+function rfpmBarSvg(groups, opts) {
+  const W = opts.w || 680, H = opts.h || 240, L = 64, R = 10, T = 12, B = 40;
+  const vals = groups.flatMap((g) => g.bars.map((b) => b.v)).filter((v) => v != null);
+  if (!vals.length) return "";
+  const y0 = Math.min(0, ...vals), y1 = Math.max(0, ...vals) || 1, sy = (y) => T + (y1 - y) / ((y1 - y0) || 1) * (H - T - B);
+  const gw = (W - L - R) / groups.length, n = Math.max(...groups.map((g) => g.bars.length)), bw = Math.min(28, (gw - 12) / n);
+  const grid = []; for (let i = 0; i <= 4; i++) { const v = y0 + (y1 - y0) * i / 4; grid.push(`<line x1="${L}" x2="${W - R}" y1="${sy(v)}" y2="${sy(v)}" stroke="#e3e7ee"/><text x="${L - 6}" y="${sy(v) + 4}" text-anchor="end" font-size="10" fill="#5b6575">${opts.fmtY ? opts.fmtY(v) : Math.round(v)}</text>`); }
+  const bars = groups.map((g, gi) => {
+    const gx = L + gi * gw + (gw - bw * g.bars.length) / 2;
+    return g.bars.map((b, bi) => b.v == null ? "" : `<rect x="${gx + bi * bw}" y="${Math.min(sy(b.v), sy(0))}" width="${bw - 3}" height="${Math.abs(sy(b.v) - sy(0))}" fill="${b.color}" rx="2"/>`).join("")
+      + `<text x="${L + gi * gw + gw / 2}" y="${H - B + 15}" text-anchor="middle" font-size="10.5" fill="#26303d">${rfpmEscH(g.label)}</text>`;
+  }).join("");
+  const names = [...new Map(groups.flatMap((g) => g.bars).map((b) => [b.name, b.color])).entries()];
+  const legend = names.map(([nm, c], i) => `<g transform="translate(${L + i * 130},${H - 4})"><rect width="10" height="10" y="-9" fill="${c}" rx="2"/><text x="14" font-size="10.5" fill="#26303d">${rfpmEscH(nm)}</text></g>`).join("");
+  return `<svg viewBox="0 0 ${W} ${H + 12}" width="100%" xmlns="http://www.w3.org/2000/svg">${grid.join("")}<line x1="${L}" x2="${W - R}" y1="${sy(0)}" y2="${sy(0)}" stroke="#9aa3b2"/>${bars}${legend}</svg>`;
+}
+
+// The client report: print-ready pages (Save as PDF from the print dialog).
+function rfpmReportHtml({ property, inp, list, flags, scenario, preparedBy }) {
+  const a = (property.program || {}).attributes || {};
+  const E = rfpmEscH, color = (i) => RFPM_COLORS[i % RFPM_COLORS.length];
+  const all = list.map((p, i) => ({ p, i, color: color(i), runs: Object.fromEntries(RFPM_SCEN.map(([k]) => [k, rfpmProject(p, inp, k)])) }));
+  const sel = all.map((x) => ({ ...x, r: x.runs[scenario] })).filter((x) => x.r.available);
+  const scenLabel = (RFPM_SCEN.find(([k]) => String(k) === String(scenario)) || [])[1];
+  const best = sel.slice().sort((x, y) => y.r.npv - x.r.npv)[0];
+  const dateStr = new Date().toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
+  const page = (title, body, n) => `<section class="pg"><header><span>${E(property.name)} · Internet Services RFP Analysis</span><span>${E(title)}</span></header>${body}<footer><span>Greystar Advisory Services · Confidential</span><span>${n}</span></footer></section>`;
+  let n = 1; const pages = [];
+  // 1. cover + summary
+  const tiles = best ? [["Highest NPV", `${E(best.p.provider)}`], ["Profit over term", rfpm$(best.r.profit)], ["NPV @ " + inp.discount_rate_pct + "%", rfpm$(best.r.npv)],
+    ["Payback", rfpmPay(best.r.payback)], ["Stabilized annual net", rfpm$(best.r.stabNoi)], ["Value @ " + (inp.cap_rate * 100).toFixed(1) + "% cap", rfpm$(best.r.value)]] : [];
+  pages.push(page("Summary", `
+    <div class="cover"><div class="eyebrow">Internet Services RFP · Economic Analysis</div><h1>${E(property.name)}</h1>
+      <div class="sub">${E([a.Address, a.City, a.State].filter(Boolean).join(", "))}${a.Client ? ` · Prepared for ${E(a.Client)}` : ""}</div>
+      <div class="sub">${E(dateStr)} · ${E(preparedBy || "Greystar Advisory Services")} · Scenario shown: <b>${E(scenLabel)}</b></div></div>
+    <div class="tiles">${tiles.map(([k, v]) => `<div class="tile"><div class="k">${E(k)}</div><div class="v">${v}</div></div>`).join("")}</div>
+    <h2>Providers compared (${E(scenLabel)})</h2>
+    <table class="t"><thead><tr><th>Provider</th><th>Owner capex</th><th>Year-1 cost</th><th>Profit over ${sel[0] ? sel[0].r.years : ""} yrs</th><th>NPV</th><th>${scenario === "none" ? "IRR" : "Payback"}</th><th>Stabilized net / yr</th><th>Value @ cap</th></tr></thead>
+    <tbody>${sel.map((x) => `<tr${best && x.p.id === best.p.id ? ' class="best"' : ""}><td><span class="dot" style="background:${x.color}"></span>${E(x.p.provider)}</td><td>${x.r.noCapex ? "Not proposed" : rfpm$(x.r.capex)}</td><td>${rfpm$(x.r.yearsArr[0].cost)}</td><td>${rfpm$(x.r.profit)}</td><td>${rfpm$(x.r.npv)}</td><td>${scenario === "none" ? rfpmPct(x.r.irr) : rfpmPay(x.r.payback)}</td><td>${rfpm$(x.r.stabNoi)}</td><td>${rfpm$(x.r.value)}</td></tr>`).join("")}</tbody></table>
+    ${sel.some((x) => x.r.noCapex) ? `<p class="note">No owner capex was proposed by ${sel.filter((x) => x.r.noCapex).map((x) => E(x.p.provider)).join(", ")}; modeled with none (typically a provider-funded bulk agreement). Confirm before comparing.</p>` : ""}
+    ${all.filter((x) => !x.runs[scenario].available).length ? `<p class="note">Not priced for this scenario: ${all.filter((x) => !x.runs[scenario].available).map((x) => E(x.p.provider)).join(", ")}.</p>` : ""}
+    <h2>Cumulative cash flow</h2>${rfpmLineSvg(sel.map((x) => ({ name: x.p.provider, color: x.color, points: [[0, -(x.r.capex || 0)], ...x.r.rows.map((r) => [r.m, r.cum])] })), { fmtY: (v) => rfpm$(v / 1000) + "k", fmtX: (x) => `Y${Math.round(x / 12)}`, xStep: 12, xLabel: "Months" })}
+  `, n++));
+  // 2. assumptions + regulatory
+  const flagRows = flags.filter((f) => f.active || f.watch);
+  pages.push(page("Assumptions & regulatory review", `
+    <h2>Model assumptions</h2>
+    <table class="t kv"><tbody>
+      <tr><td>Units</td><td>${inp.units}</td><td>Resident rate (1 Gig)</td><td>${rfpm$(inp.resident_rate, 2)} / unit / mo${inp.resident_rate_escalator_pct ? `, +${inp.resident_rate_escalator_pct}% / yr` : ", flat"}</td></tr>
+      <tr><td>Occupancy</td><td>${inp.lease_up ? `Lease-up at ${inp.lease_up_units_per_month} units / mo to ${inp.stabilized_occupancy_pct}%` : `Stabilized at ${inp.stabilized_occupancy_pct}%`}</td><td>Penetration (billed share of occupied)</td><td>${inp.stabilized_penetration_pct}% stabilized${inp.adoption_ramp_months ? `, reached over ${inp.adoption_ramp_months} months` : ""}</td></tr>
+      <tr><td>Provider rate increases</td><td>${inp.escalator_mode === "negotiated" ? `Negotiated ${inp.negotiated_escalator_pct}% / yr for all` : `As proposed (${inp.negotiated_escalator_pct}% where none was given)`}</td><td>Backup circuit</td><td>${inp.include_backup_circuit ? "Included" : "Excluded"}</td></tr>
+      <tr><td>Analysis term</td><td>No financing: ${inp.horizon_years} yrs; financed: the financing term</td><td>Discount rate / cap rate</td><td>${inp.discount_rate_pct}% / ${(inp.cap_rate * 100).toFixed(2)}%</td></tr>
+      <tr><td>Office internet savings</td><td>${rfpm$(inp.office_reduction_monthly)} / mo</td><td>Year-1 billed penetration (modeled)</td><td>${best ? rfpmPct(best.r.year1Penetration) : "—"}</td></tr>
+    </tbody></table>
+    <h2>Adoption ramp</h2>${sel[0] ? rfpmLineSvg([{ name: "Occupied units", color: "#9aa3b2", points: sel[0].r.rows.slice(0, 60).map((r) => [r.m, r.occ]) }, { name: "Billed units", color: "#2f6fdf", points: sel[0].r.rows.slice(0, 60).map((r) => [r.m, r.billed]) }], { h: 200, fmtX: (x) => `M${x}`, xStep: 6, xLabel: "First 60 months" }) : ""}
+    <h2>Regulatory review (${E(a.State || "")}${a.City ? `, ${E(a.City)}` : ""})</h2>
+    ${flagRows.length ? `<table class="t"><thead><tr><th>Measure</th><th>Jurisdiction</th><th>Status</th><th>What it means for this bid</th></tr></thead><tbody>${flagRows.map((f) => `<tr><td><b>${E(f.measure)}</b><br><span class="mut">${E(f.title)}</span></td><td>${E(f.jurisdiction)}${f.countyCheck ? " (confirm county)" : ""}</td><td>${E(f.status)}${f.effective ? `<br><span class="mut">eff. ${E(f.effective)}</span>` : ""}</td><td>${E(f.effect || f.bulkImpact || "")}</td></tr>`).join("")}</tbody></table>` : `<p class="note">No tracked state or local measures for this location.</p>`}
+  `, n++));
+  // 3. pricing comparison
+  const row = (label, f) => `<tr><td>${label}</td>${list.map((p) => `<td>${f(p)}</td>`).join("")}</tr>`;
+  const eq = (p, role) => ((p.equipment || []).find((e) => e.role === role) || {});
+  pages.push(page("Provider proposals", `
+    <h2>Proposal terms as submitted</h2>
+    <table class="t cmp"><thead><tr><th></th>${list.map((p, i) => `<th><span class="dot" style="background:${color(i)}"></span>${E(p.provider)}</th>`).join("")}</tr></thead><tbody>
+      ${row("Monthly rate, no financing", (p) => rfpm$(p.opex_per_unit != null ? Number(p.opex_per_unit) : p.bulk_rate_amount, 2))}
+      ${row("Circuit / support", (p) => p.circuit_cost_per_unit != null ? `${rfpm$(Number(p.circuit_cost_per_unit), 2)} / ${rfpm$(Number(p.support_fee_per_unit), 2)}` : "—")}
+      ${row("Backup circuit", (p) => rfpm$(p.backup_circuit_per_unit != null ? Number(p.backup_circuit_per_unit) : null, 2))}
+      ${row("Owner capex", (p) => rfpm$(p.capex_total != null ? Number(p.capex_total) : null))}
+      ${row("Capex per unit", (p) => p.capex_total != null && inp.units ? rfpm$(Number(p.capex_total) / inp.units) : "—")}
+      ${row("5 / 7 / 10-yr financed", (p) => [5, 7, 10].map((y) => p[`financed_${y}yr_per_unit`] != null ? rfpm$(Number(p[`financed_${y}yr_per_unit`]), 2) : "—").join(" / "))}
+      ${row("Annual increase", (p) => p.escalator_pct != null ? `${p.escalator_pct}%` : "Not stated")}
+      ${row("Ramp", (p) => E(rfpmRamp(p.ramp_up).label))}
+      ${row("Term", (p) => E(p.term_text || (p.term_months ? `${p.term_months} mo` : "—")))}
+      ${row("Speeds", (p) => E([p.wired_speed, p.wifi_speed].filter(Boolean).join(" wired / ") || p.speeds || "—"))}
+      ${row("Unit APs", (p) => E(eq(p, "Unit APs").model ? `${eq(p, "Unit APs").model}${eq(p, "Unit APs").qty ? ` × ${eq(p, "Unit APs").qty}` : ""}` : "—"))}
+      ${row("PMS", (p) => E(p.pms_integration || "—"))}
+    </tbody></table>
+    <h2>Profit over term by financing option</h2>
+    ${rfpmBarSvg(RFPM_SCEN.map(([k, l]) => ({ label: l, bars: all.map((x) => ({ name: x.p.provider, color: x.color, v: x.runs[k].available ? x.runs[k].profit : null })) })), { fmtY: (v) => rfpm$(v / 1000) + "k" })}
+  `, n++));
+  // 4. revenue vs expense by year
+  pages.push(page("Revenue, expense and cash flow", `
+    <h2>Annual revenue vs provider cost (${E(scenLabel)})</h2>
+    ${rfpmBarSvg((sel[0] ? sel[0].r.yearsArr : []).map((y, yi) => ({ label: `Y${y.y}`, bars: [{ name: "Resident revenue", color: "#2aa876", v: y.revenue }, ...sel.map((x) => ({ name: `${x.p.provider} cost`, color: x.color, v: x.r.yearsArr[yi] ? x.r.yearsArr[yi].cost : null }))] })), { h: 260, fmtY: (v) => rfpm$(v / 1000) + "k" })}
+    <h2>Annual net cash flow</h2>
+    ${rfpmBarSvg((sel[0] ? sel[0].r.yearsArr : []).map((y, yi) => ({ label: `Y${y.y}`, bars: sel.map((x) => ({ name: x.p.provider, color: x.color, v: x.r.yearsArr[yi] ? x.r.yearsArr[yi].net - (yi === 0 ? (x.r.capex || 0) : 0) : null })) })), { h: 240, fmtY: (v) => rfpm$(v / 1000) + "k" })}
+    <p class="note">Year 1 net cash flow includes the owner's capex where the provider is not financing the build.</p>
+  `, n++));
+  // 5. per provider pages
+  sel.forEach((x) => {
+    const r = x.r, p = x.p, sections = ((p.responsibility_matrix || {}).sections || []).filter((s) => !/^notes$/i.test(s.title)).slice(0, 4);
+    pages.push(page(p.provider, `
+      <h2><span class="dot" style="background:${x.color}"></span>${E(p.provider)} · ${E(scenLabel)}</h2>
+      <div class="tiles">${[["Owner capex", r.noCapex ? "Not proposed" : rfpm$(r.capex)], ["Profit over term", rfpm$(r.profit)], ["NPV", rfpm$(r.npv)], [scenario === "none" ? "IRR / ROI" : "Payback", scenario === "none" ? `${rfpmPct(r.irr)} / ${r.roi != null ? `${(r.roi * 100).toFixed(0)}%` : "—"}` : rfpmPay(r.payback)], ["Rate increase used", `${r.esc}% (${E(r.escSource)})`], ["Ramp", E(r.rampApplied ? r.ramp.label : r.rampSkipped ? "Not applied (no circuit/support split)" : r.ramp.label)]].map(([k, v]) => `<div class="tile"><div class="k">${k}</div><div class="v sm">${v}</div></div>`).join("")}</div>
+      <table class="t num"><thead><tr><th>Year</th><th>Avg billed units</th><th>Revenue</th><th>Provider cost</th><th>Net</th><th>Capex</th><th>Cash flow</th><th>Cumulative</th></tr></thead><tbody>
+      ${r.yearsArr.map((y, i) => `<tr><td>Y${y.y}</td><td>${Math.round(y.billedAvg)}</td><td>${rfpm$(y.revenue)}</td><td>${rfpm$(y.cost)}</td><td>${rfpm$(y.net)}</td><td>${i === 0 && r.capex ? rfpm$(-r.capex) : "—"}</td><td>${rfpm$(y.net - (i === 0 ? (r.capex || 0) : 0))}</td><td>${rfpm$(y.cumEnd)}</td></tr>`).join("")}
+      <tr class="tot"><td>Total</td><td></td><td>${rfpm$(r.totalRevenue)}</td><td>${rfpm$(r.totalCost)}</td><td>${rfpm$(r.totalRevenue - r.totalCost)}</td><td>${rfpm$(r.capex ? -r.capex : null)}</td><td>${rfpm$(r.profit)}</td><td></td></tr></tbody></table>
+      ${sections.length ? `<h2>Scope highlights</h2><div class="cols">${sections.map((s) => `<div><h3>${E(s.title)}</h3><ul>${s.items.slice(0, 7).map((it) => `<li>${E(it)}</li>`).join("")}${s.items.length > 7 ? `<li class="mut">+${s.items.length - 7} more</li>` : ""}</ul></div>`).join("")}</div>` : ""}
+    `, n++));
+  });
+  // 6. methodology
+  pages.push(page("Methodology", `
+    <h2>How the model works</h2>
+    <ul class="meth">
+      <li>Month by month over the term. Revenue = occupied units × penetration × resident rate. Occupancy leases up at the leasing velocity to stabilized occupancy (new construction) or starts stabilized.</li>
+      <li>Provider cost is charged on all units. Where a provider proposed a ramp and broke out circuit and support, the support fee follows the ramp and the circuit is billed in full; without that split no ramp is assumed (conservative).</li>
+      <li>Provider rates increase each year by the provider's proposed cap, or by the negotiated rate when selected. A provider that did not state an increase is modeled at ${inp.negotiated_escalator_pct}%.</li>
+      <li>No financing: the owner funds the proposed capex up front and pays the monthly rate. Financed: the provider funds the build and the owner pays the financed monthly rate for that term (no capex).</li>
+      <li>Terms a provider did not price are left out rather than counted as $0. Each financed term is totaled over its own length.</li>
+      <li>NPV discounts monthly cash flows at ${inp.discount_rate_pct}% a year. Value = final-year net ÷ cap rate (${(inp.cap_rate * 100).toFixed(2)}%).</li>
+    </ul>
+    <p class="note">Projections are estimates from provider proposals and the assumptions on page 2; they are not a guarantee of results.</p>
+  `, n++));
+  const css = `
+    @page { size: Letter; margin: 0; }
+    * { box-sizing: border-box; } body { margin: 0; font-family: "Inter", "Segoe UI", Arial, sans-serif; color: #1d2633; background: #eef1f5; }
+    .pg { width: 8.5in; height: 11in; padding: 0.55in 0.6in 0.6in; margin: 0.25in auto; background: #fff; position: relative; page-break-after: always; overflow: hidden; box-shadow: 0 2px 10px rgba(0,0,0,.08); }
+    header, footer { position: absolute; left: 0.6in; right: 0.6in; display: flex; justify-content: space-between; font-size: 9px; color: #6b7587; letter-spacing: .03em; }
+    header { top: 0.25in; border-bottom: 1px solid #e3e7ee; padding-bottom: 4px; } footer { bottom: 0.25in; border-top: 1px solid #e3e7ee; padding-top: 4px; }
+    .cover { border-left: 4px solid #1f3864; padding: 6px 0 6px 14px; margin: 8px 0 16px; } .eyebrow { font-size: 10px; text-transform: uppercase; letter-spacing: .12em; color: #5b6575; }
+    h1 { font-size: 26px; margin: 4px 0; color: #1f3864; } h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: #1f3864; margin: 18px 0 8px; } h3 { font-size: 11.5px; margin: 6px 0 4px; }
+    .sub { font-size: 11.5px; color: #4a5568; margin-top: 2px; }
+    .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0; } .tile { border: 1px solid #e3e7ee; border-radius: 6px; padding: 8px 10px; background: #f8fafc; }
+    .tile .k { font-size: 9.5px; text-transform: uppercase; letter-spacing: .05em; color: #6b7587; } .tile .v { font-size: 16px; font-weight: 700; color: #1f3864; margin-top: 2px; } .tile .v.sm { font-size: 12px; }
+    table.t { width: 100%; border-collapse: collapse; font-size: 10.5px; } .t th { text-align: left; background: #1f3864; color: #fff; padding: 5px 6px; font-weight: 600; } .t td { padding: 5px 6px; border-bottom: 1px solid #e8ecf2; vertical-align: top; }
+    .t tr.best td { background: #eefaf3; font-weight: 600; } .t.num td:not(:first-child) { text-align: right; } .t tr.tot td { font-weight: 700; border-top: 2px solid #1f3864; }
+    .t.kv td:nth-child(odd) { color: #5b6575; width: 22%; } .t.cmp td:first-child { color: #5b6575; white-space: nowrap; }
+    .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+    .note { font-size: 10px; color: #5b6575; } .mut { color: #7b8496; font-size: 9.5px; } .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; font-size: 10px; } .cols ul { margin: 0; padding-left: 16px; }
+    .meth { font-size: 11px; line-height: 1.5; } .bar { position: sticky; top: 0; background: #1f3864; color: #fff; padding: 8px 14px; font: 13px Arial; display: flex; gap: 12px; align-items: center; z-index: 5; }
+    .bar button { background: #fff; color: #1f3864; border: 0; border-radius: 4px; padding: 5px 12px; font-weight: 700; cursor: pointer; }
+    @media print { body { background: #fff; } .pg { margin: 0; box-shadow: none; } .bar { display: none; } }`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${E(property.name)} RFP Analysis ${E(TODAY)}</title><style>${css}</style></head><body>
+    <div class="bar"><b>${E(property.name)} RFP Analysis</b><span>${pages.length} pages · choose "Save as PDF" in the print dialog</span><button onclick="window.print()">Save as PDF</button></div>
+    ${pages.join("")}</body></html>`;
+}
+
 function RfpModelSection({ property, proposals, supabaseClient, userEmail }) {
   const [row, setRow] = useState(undefined);
   const [f, setF] = useState(null);
-  const [term, setTerm] = useState("base");
+  const [legis, setLegis] = useState([]);
+  const [scen, setScen] = useState("none");
   const [msg, setMsg] = useState("");
-  useEffect(() => { supabaseClient.from("rfp_model_inputs").select("*").eq("property_code", property.code).maybeSingle().then(({ data }) => { setRow(data || null); setF(rfpModelDefaults(property, data)); }); }, [property.code]);
+  const a = (property.program || {}).attributes || {};
+  useEffect(() => {
+    supabaseClient.from("rfp_model_inputs").select("*").eq("property_code", property.code).maybeSingle().then(({ data }) => { setRow(data || null); setF(rfpmInputs(data, property)); });
+    supabaseClient.from("app_state").select("value").eq("key", "legislationTracker").maybeSingle().then(({ data }) => setLegis(((data && data.value) || {}).items || []));
+  }, [property.code]);
   if (!f) return <div className="dim" style={{ fontSize: 13 }}>Loading model…</div>;
-  const list = (proposals || []).filter((p) => p.property_code === property.code && !["declined", "not_pursued"].includes(p.status));
+  const flags = rfpmLegisFlags(legis, a.State, a.City);
+  const list = (proposals || []).filter((p) => p.property_code === property.code && !["declined", "not_pursued"].includes(p.status))
+    .sort((x, y) => String(x.provider || "").localeCompare(String(y.provider || "")));
+  const runs = list.map((p, i) => ({ p, color: RFPM_COLORS[i % RFPM_COLORS.length], r: rfpmProject(p, f, scen) }));
+  const ok = runs.filter((x) => x.r.available), bestNpv = ok.length ? Math.max(...ok.map((x) => x.r.npv)) : null;
+  const set = (k, num) => (e) => setF({ ...f, [k]: e.target.type === "checkbox" ? e.target.checked : (num ? (e.target.value === "" ? "" : Number(e.target.value)) : e.target.value) });
   const save = async () => {
-    const rec = { property_code: property.code, units: f.units === "" ? null : Number(f.units), resident_fee: f.resident_fee === "" ? null : Number(f.resident_fee), cap_rate: f.cap_rate === "" ? null : Number(f.cap_rate),
-      office_reduction_monthly: f.office_reduction_monthly === "" ? null : Number(f.office_reduction_monthly), lease_up_units_per_month: f.lease_up_units_per_month === "" ? null : Number(f.lease_up_units_per_month),
-      penetration_pct: f.penetration_pct === "" ? null : Number(f.penetration_pct), updated_by: userEmail || null, updated_at: new Date().toISOString() };
+    const rec = { property_code: property.code, units: f.units || null, resident_rate: f.resident_rate, resident_fee: f.resident_rate, resident_rate_escalator_pct: f.resident_rate_escalator_pct,
+      escalator_mode: f.escalator_mode, negotiated_escalator_pct: f.negotiated_escalator_pct, stabilized_occupancy_pct: f.stabilized_occupancy_pct, lease_up: f.lease_up,
+      lease_up_units_per_month: f.lease_up_units_per_month, stabilized_penetration_pct: f.stabilized_penetration_pct, adoption_ramp_months: f.adoption_ramp_months,
+      include_backup_circuit: f.include_backup_circuit, office_reduction_monthly: f.office_reduction_monthly, horizon_years: f.horizon_years, discount_rate_pct: f.discount_rate_pct,
+      cap_rate: f.cap_rate, updated_by: userEmail || null, updated_at: new Date().toISOString() };
     const { error } = await supabaseClient.from("rfp_model_inputs").upsert(rec, { onConflict: "property_code" });
     setMsg(error ? `Couldn't save: ${error.message}` : "Saved."); if (!error) setRow(rec);
   };
-  const models = list.map((p) => ({ p, m: rfpxModel(p, f) }));
-  const pickM = (m) => term === "base" ? m.base : m.fin.find((x) => `f${x.yrs}` === term);
-  const metric = (m) => { const x = pickM(m); return x && (x.pay != null || x.rate != null) ? x : null; };
-  const nois = models.map(({ m }) => (metric(m) || {}).noi).filter((x) => x != null);
-  const maxNoi = Math.max(1, ...nois.map(Math.abs)), bestNoi = nois.length ? Math.max(...nois) : null;
-  const $0 = (n) => (n == null ? "—" : `$${Math.round(n).toLocaleString("en-US")}`), $2 = (n) => (n == null ? "—" : `$${Number(n).toFixed(2)}`);
-  const inp = (k, label, step) => <label className="rfps-f" style={{ flexBasis: 120 }}><span>{label}</span><input className="cl2-input" type="number" step={step || "any"} value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} /></label>;
+  const report = () => {
+    if (!ok.length) { setMsg("Nothing to report for this scenario."); return; }
+    const w = window.open("", "_blank");
+    if (!w) { setMsg("Allow pop-ups to open the report."); return; }
+    w.document.open(); w.document.write(rfpmReportHtml({ property, inp: f, list, flags, scenario: scen, preparedBy: "Greystar Advisory Services" })); w.document.close();
+  };
+  const num = (k, label, step, w) => <label className="rfps-f" style={{ flexBasis: w || 120 }}><span>{label}</span><input className="cl2-input" type="number" step={step || "any"} value={f[k]} onChange={set(k, true)} /></label>;
+  const adjusts = flags.filter((x) => x.adjust && Object.entries(x.adjust).some(([k, v]) => f[k] !== v));
+  const cumSvg = ok.length ? rfpmLineSvg(ok.map((x) => ({ name: x.p.provider, color: x.color, points: [[0, -(x.r.capex || 0)], ...x.r.rows.map((r) => [r.m, r.cum])] })), { w: 760, h: 220, fmtY: (v) => rfpm$(v / 1000) + "k", fmtX: (x) => `Y${Math.round(x / 12)}`, xStep: 12 }) : "";
   return (
     <div className="rfps">
-      <div className="rfps-row" style={{ alignItems: "flex-end" }}>
-        {inp("units", "Units", 1)}{inp("resident_fee", "Resident fee $/unit/mo")}{inp("cap_rate", "Cap rate (0.05 = 5%)", 0.005)}{inp("office_reduction_monthly", "Office internet savings $/mo")}
-        {inp("lease_up_units_per_month", "Lease-up units/mo (later)")}{inp("penetration_pct", "Penetration % (later)")}
-        <button className="btn-ghost" onClick={save}>Save inputs</button>{msg && <span className="dim" style={{ fontSize: 12 }}>{msg}</span>}
+      <div className="rfpm-grid">
+        <div><div className="field-label">Revenue</div><div className="rfps-row">{num("resident_rate", "Resident rate $/unit/mo (1 Gig)", 1)}{num("resident_rate_escalator_pct", "Resident rate increase %/yr", 0.5)}{num("office_reduction_monthly", "Office internet savings $/mo")}</div></div>
+        <div><div className="field-label">Occupancy & adoption</div><div className="rfps-row">
+          <label className="rfps-f" style={{ flexBasis: 120 }}><span>New construction lease-up</span><input type="checkbox" checked={!!f.lease_up} onChange={set("lease_up")} /></label>
+          {num("lease_up_units_per_month", "Leasing velocity units/mo", 1)}{num("stabilized_occupancy_pct", "Stabilized occupancy %", 1)}
+          {num("stabilized_penetration_pct", "Stabilized penetration %", 1)}{num("adoption_ramp_months", "Months to reach penetration", 1)}</div></div>
+        <div><div className="field-label">Provider costs</div><div className="rfps-row">
+          <label className="rfps-f" style={{ flexBasis: 160 }}><span>Rate increases</span><select className="cl2-input" value={f.escalator_mode} onChange={set("escalator_mode")}><option value="proposed">As proposed by each provider</option><option value="negotiated">Negotiated rate for all</option></select></label>
+          {num("negotiated_escalator_pct", "Negotiated / default %/yr", 0.5)}
+          <label className="rfps-f" style={{ flexBasis: 120 }}><span>Include backup circuit</span><input type="checkbox" checked={!!f.include_backup_circuit} onChange={set("include_backup_circuit")} /></label></div></div>
+        <div><div className="field-label">Analysis</div><div className="rfps-row">{num("units", "Units", 1, 90)}{num("horizon_years", "Term, no financing (yrs)", 1)}{num("discount_rate_pct", "Discount rate %", 0.5)}{num("cap_rate", "Cap rate (0.05 = 5%)", 0.0025)}</div></div>
       </div>
-      <div className="rfps-row" style={{ alignItems: "center" }}>
-        <span className="field-label" style={{ margin: 0 }}>Compare</span>
-        {[["base", "No financing"], ["f5", "5-yr financed"], ["f7", "7-yr financed"], ["f10", "10-yr financed"]].map(([k, l]) => (
-          <button key={k} className={term === k ? "btn-primary" : "btn-ghost"} style={{ padding: "2px 10px" }} onClick={() => setTerm(k)}>{l}</button>))}
+      <div className="rfps-row" style={{ alignItems: "center" }}><button className="btn-ghost" onClick={save}>Save inputs</button>{msg && <span className="dim" style={{ fontSize: 12 }}>{msg}</span>}</div>
+
+      <div className="rfpm-legis">
+        <div className="field-label" style={{ margin: 0 }}>Regulatory review · {a.State || "state not set"}{a.City ? `, ${a.City}` : ""} (legislation tracker)</div>
+        {!flags.length ? <div className="dim" style={{ fontSize: 12 }}>No tracked measures for this location.</div> : flags.slice(0, 8).map((x) => (
+          <div key={x.id} className={`rfpm-flag ${x.adjust ? "hi" : x.active && x.impact === "High" ? "hi" : x.watch ? "watch" : ""}`}>
+            <b>{x.measure}</b> <span className="dim">({x.jurisdiction} · {x.status})</span> {x.title}{x.countyCheck ? " · confirm the property is in this county" : ""}
+            {x.effect && <div>{x.effect}</div>}
+          </div>))}
+        {adjusts.map((x) => <button key={x.id} className="btn-ghost" style={{ marginTop: 4 }} onClick={() => setF({ ...f, ...x.adjust })}>Apply {x.measure}: {Object.entries(x.adjust).map(([k, v]) => `${k === "stabilized_penetration_pct" ? "stabilized penetration" : k} ${v}%`).join(", ")}</button>)}
+      </div>
+
+      <div className="rfps-row" style={{ alignItems: "center", marginTop: 10 }}>
+        <span className="field-label" style={{ margin: 0 }}>Scenario</span>
+        {RFPM_SCEN.map(([k, l]) => <button key={k} className={String(scen) === String(k) ? "btn-primary" : "btn-ghost"} style={{ padding: "2px 10px" }} onClick={() => setScen(k)}>{l}</button>)}
+        <span style={{ flex: 1 }} />
+        <button className="btn-primary" onClick={report} title="Multi-page client report for the selected scenario; save it as a PDF from the print dialog">PDF report</button>
       </div>
       {!list.length ? <div className="dim" style={{ fontSize: 13 }}>No proposals to model yet.</div> : (
         <div className="tw" style={{ overflowX: "auto" }}>
           <table className="cl2-table" style={{ width: "100%" }}>
-            <thead><tr><th>Provider</th><th>{term === "base" ? "OpEx $/unit/mo" : "Payment $/unit/mo"}</th><th>Annual cost</th><th>Annual NOI</th><th style={{ minWidth: 160 }}></th><th>{term === "base" ? "CapEx (owner)" : "Total over term"}</th><th>Value @ cap rate</th></tr></thead>
-            <tbody>{models.map(({ p, m }) => {
-              const x = metric(m);
-              return (<tr key={p.id}>
-                <td>{p.provider}</td>
-                {x ? (<>
-                  <td>{$2(x.rate != null ? x.rate : x.pay)}</td><td>{$0(x.annual)}</td>
-                  <td style={{ fontWeight: x.noi === bestNoi ? 700 : 400, color: x.noi === bestNoi ? "#7ee2a8" : undefined }}>{$0(x.noi)}</td>
-                  <td><div className="rfpm-bar"><span style={{ width: `${Math.max(2, Math.abs(x.noi) / maxNoi * 100)}%`, background: x.noi === bestNoi ? "#7ee2a8" : "#8cc8ff" }} /></div></td>
-                  <td>{term === "base" ? $0(x.capex) : $0(x.termCost)}</td><td>{$0(x.value)}</td>
-                </>) : <td colSpan={6} className="dim">Not provided for this term</td>}
-              </tr>);
-            })}</tbody>
+            <thead><tr><th>Provider</th><th>Owner capex</th><th>Year-1 cost</th><th>Profit over term</th><th>NPV</th><th>{scen === "none" ? "IRR" : "Payback"}</th><th>Stabilized net/yr</th><th>Value @ cap</th><th>Rate increase</th><th>Ramp</th></tr></thead>
+            <tbody>{runs.map(({ p, r, color }) => (
+              <tr key={p.id}>
+                <td><span className="rfpm-dot" style={{ background: color }} />{p.provider}</td>
+                {r.available ? (<>
+                  <td>{r.noCapex ? <span title="No owner capex proposed: modeled with none">Not proposed</span> : rfpm$(r.capex)}</td><td>{rfpm$(r.yearsArr[0].cost)}</td><td>{rfpm$(r.profit)}</td>
+                  <td style={{ fontWeight: r.npv === bestNpv ? 700 : 400, color: r.npv === bestNpv ? "#7ee2a8" : undefined }}>{rfpm$(r.npv)}</td>
+                  <td>{scen === "none" ? rfpmPct(r.irr) : rfpmPay(r.payback)}</td><td>{rfpm$(r.stabNoi)}</td><td>{rfpm$(r.value)}</td>
+                  <td title={r.escSource}>{r.esc}%{r.escSource !== "proposed" ? "*" : ""}</td>
+                  <td title={r.ramp.label}>{r.rampApplied ? "Applied" : r.rampSkipped ? "Needs split" : "—"}</td>
+                </>) : <td colSpan={9} className="dim">{r.reason}</td>}
+              </tr>))}</tbody>
           </table>
         </div>
       )}
-      <div className="dim" style={{ fontSize: 11.5, marginTop: 6 }}>Revenue {$0(Number(f.resident_fee || 0) * Number(f.units || 0) * 12)}/yr (fee × units × 12). Terms a provider didn't price are left out, not counted as $0, and each financed term totals over its own length.</div>
+      {cumSvg && <div className="rfpm-chart"><div className="field-label" style={{ margin: "8px 0 2px" }}>Cumulative cash flow</div><div dangerouslySetInnerHTML={{ __html: cumSvg }} /></div>}
+      <div className="dim" style={{ fontSize: 11.5, marginTop: 6 }}>Monthly model: revenue = occupied units × penetration × resident rate; provider rates rise yearly (* = default {f.negotiated_escalator_pct}% where none was proposed or negotiated rate chosen). Unpriced terms are left out, not counted as $0.</div>
     </div>
   );
 }
