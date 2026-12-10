@@ -6731,7 +6731,7 @@ async function rfpExportConsolidated(supabaseClient, property, proposals) {
     supabaseClient.from("rfp_model_inputs").select("*").eq("property_code", property.code).maybeSingle(),
   ]);
   const tpl = (t.data || [])[0];
-  if (!tpl || !tpl.file_b64) throw new Error("Upload the consolidated analysis template first (Templates, in the provider selection & RFP send panel).");
+  if (!tpl || !tpl.file_b64) throw new Error("Store the consolidated analysis template first: Import / Export, RFP Template.");
   const bytes = rfpsB64ToBytes(tpl.file_b64);
   const sheets = await rfpxReadSheets(JSZip, bytes);
   const summary = Object.keys(sheets).find((n) => Object.values(sheets[n]).some((v) => /PROPOSAL SUMMARY/i.test(String(v))));
@@ -7146,6 +7146,53 @@ function RfpModelSection({ property, proposals, supabaseClient, userEmail }) {
   );
 }
 
+
+// ---- RFP templates kept in the database (managed in Import / Export) ----
+const RFP_TPL_KINDS = {
+  rfp: { title: "RFP workbook", desc: "The blank RFP every provider draft is built from (RFP Notes, RFP Response and Property List (ROVR) tabs). The email text and default requirements are stored with it." },
+  analysis: { title: "Consolidated RFP analysis", desc: "Scott's RFP Financial Analysis workbook (Inputs, summary and financial tabs). Export consolidated RFP fills it with every provider." },
+};
+async function rfpSaveTemplate(supabaseClient, kind, file) {
+  const buf = new Uint8Array(await file.arrayBuffer());
+  if (kind === "analysis") {
+    const sh = await rfpxReadSheets(JSZip, buf);
+    if (!Object.keys(sh).some((n) => Object.values(sh[n]).some((v) => /PROPOSAL SUMMARY/i.test(String(v)))) || !sh.Inputs) throw new Error("That workbook isn't the RFP Financial Analysis (needs Inputs and a PROPOSAL SUMMARY tab).");
+  } else {
+    const m = await rfpxSheetPaths(await JSZip.loadAsync(buf));
+    if (!m["Property List (ROVR)"] || !m["RFP Notes"] || !m["RFP Response"]) throw new Error("That workbook isn't the RFP template (needs RFP Notes, RFP Response and Property List (ROVR) tabs).");
+  }
+  const { data: rows, error: e1 } = await supabaseClient.from("rfp_templates").select("id").eq("kind", kind).eq("active", true).order("id", { ascending: false }).limit(1);
+  if (e1) throw new Error(e1.message);
+  if (!rows || !rows.length) throw new Error("No template record to replace.");
+  let s = ""; for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+  const { error } = await supabaseClient.from("rfp_templates").update({ file_b64: btoa(s), file_name: file.name, version: new Date().toISOString().slice(0, 10), updated_at: new Date().toISOString() }).eq("id", rows[0].id);
+  if (error) throw new Error(error.message);
+}
+function RfpTemplatesCards({ supabaseClient, mode, card }) {
+  const [rows, setRows] = useState(null);
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = () => supabaseClient.from("rfp_templates").select("id,kind,name,file_name,version,updated_at,file_b64").eq("active", true).order("id", { ascending: false }).then(({ data }) => setRows(data || []));
+  useEffect(() => { load(); }, []);
+  if (!rows) return null;
+  return (<>
+    {Object.entries(RFP_TPL_KINDS).map(([kind, k]) => {
+      const t = rows.find((r) => (r.kind || "rfp") === kind);
+      const cur = t && t.file_b64 ? `Current: ${t.file_name}${t.version ? `, updated ${t.version}` : ""}.` : "Not stored yet.";
+      return <React.Fragment key={kind}>{card(`RFP Template: ${k.title}`, `${k.desc} ${cur}`, mode === "export"
+        ? <button className="btn-primary" disabled={!t || !t.file_b64} onClick={() => rfpsDownload(t.file_name || `${k.title}.xlsx`, rfpsB64ToBytes(t.file_b64), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}>Download</button>
+        : <label className="btn-primary" style={{ cursor: busy ? "wait" : "pointer", whiteSpace: "nowrap" }}>{t && t.file_b64 ? "Replace" : "Upload"}
+            <input type="file" accept=".xlsx" style={{ display: "none" }} disabled={busy} onChange={async (e) => {
+              const f = e.target.files && e.target.files[0]; e.target.value = ""; if (!f) return;
+              setBusy(true); setMsg("");
+              try { await rfpSaveTemplate(supabaseClient, kind, f); setMsg(`${k.title} stored: ${f.name}. Every RFP uses it from now on.`); load(); } catch (x) { setMsg(x.message); }
+              setBusy(false);
+            }} /></label>)}</React.Fragment>;
+    })}
+    {msg && <div style={{ fontSize: 13, opacity: 0.85, margin: "-4px 0 10px" }}>{msg}</div>}
+  </>);
+}
+
 // ---- Provider selection & RFP send (to-do workflow tile + property record) ----
 // Pick providers (multi-select), fill the RFP template once per provider with what the tracker and the
 // provider RFI data already know, and download Scott's email drafts (.eml with the workbook attached) plus a
@@ -7223,29 +7270,10 @@ function RfpSendPanel({ property, supabaseClient, userEmail, rfpProposals, compa
   });
   const fromLine = () => form.contactEmail ? `${form.contactName ? `${form.contactName} ` : ""}<${form.contactEmail}>` : (tpl && tpl.sender_email) || "";
 
-  const uploadTemplate = async (file, which) => {
-    if (!file) return;
-    const target = which === "analysis" ? atpl : tpl;
-    setBusy(true); setMsg("");
-    try {
-      if (!target) throw new Error("No template record to replace.");
-      const buf = new Uint8Array(await file.arrayBuffer());
-      if (which === "analysis") {
-        const sh = await rfpxReadSheets(JSZip, buf);
-        if (!Object.keys(sh).some((n) => Object.values(sh[n]).some((v) => /PROPOSAL SUMMARY/i.test(String(v)))) || !sh.Inputs) throw new Error("That workbook isn't the RFP Financial Analysis (needs Inputs and a PROPOSAL SUMMARY tab).");
-      } else await rfpxSheetPaths(await JSZip.loadAsync(buf)).then((m) => { if (!m["Property List (ROVR)"] || !m["RFP Notes"] || !m["RFP Response"]) throw new Error("That workbook isn't the RFP template (needs RFP Notes, RFP Response and Property List (ROVR) tabs)."); });
-      let s = ""; for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
-      const { error } = await supabaseClient.from("rfp_templates").update({ file_b64: btoa(s), file_name: file.name, version: new Date().toISOString().slice(0, 10), updated_at: new Date().toISOString() }).eq("id", target.id);
-      if (error) throw new Error(error.message);
-      setMsg(`Template replaced with ${file.name}.`); await load();
-    } catch (e) { setMsg(e.message); }
-    setBusy(false);
-  };
-
   const build = async () => {
     const chosen = providers.filter((p) => sel.has(p.id));
     if (!chosen.length) { setMsg("Check at least one provider."); return; }
-    if (!tpl || !tpl.file_b64) { setMsg("Upload the blank RFP template first (Template, below)."); return; }
+    if (!tpl || !tpl.file_b64) { setMsg("Store the blank RFP template first: Import / Export, RFP Template."); return; }
     if (!form.dueDate) { setMsg("Set a due date."); return; }
     setBusy(true); setMsg("Building drafts…");
     try {
@@ -7410,15 +7438,8 @@ function RfpSendPanel({ property, supabaseClient, userEmail, rfpProposals, compa
         ))}
       </div>}
 
-      <details className="cl2-details" open={!!((tpl && !tpl.file_b64) || (atpl && !atpl.file_b64))}>
-        <summary>Templates{((tpl && !tpl.file_b64) || (atpl && !atpl.file_b64)) ? " (upload needed)" : ""}</summary>
-        <div className="dim" style={{ fontSize: 11.5, margin: "4px 0" }}>RFP workbook: every provider draft is built from it (the email text and default requirements are stored with it).</div>
-        <div className="rfps-row" style={{ alignItems: "center" }}><span style={{ fontSize: 12 }}>{tpl && tpl.file_b64 ? tpl.file_name : "Not uploaded"}</span>
-          <input type="file" accept=".xlsx" disabled={busy || !tpl} onChange={(e) => uploadTemplate(e.target.files && e.target.files[0], "rfp")} /></div>
-        <div className="dim" style={{ fontSize: 11.5, margin: "4px 0" }}>Consolidated analysis (Scott's RFP Financial Analysis): Export consolidated fills it with every provider; its financial tab recalculates.</div>
-        <div className="rfps-row" style={{ alignItems: "center" }}><span style={{ fontSize: 12 }}>{atpl && atpl.file_b64 ? atpl.file_name : "Not uploaded"}</span>
-          <input type="file" accept=".xlsx" disabled={busy || !atpl} onChange={(e) => uploadTemplate(e.target.files && e.target.files[0], "analysis")} /></div>
-      </details>
+      {((tpl && !tpl.file_b64) || (atpl && !atpl.file_b64)) && <div className="cl2-guide" style={{ fontStyle: "normal" }}>
+        {[tpl && !tpl.file_b64 && "RFP workbook", atpl && !atpl.file_b64 && "consolidated analysis"].filter(Boolean).join(" and ")} template not stored yet: upload it once in Import / Export (RFP Template). It's kept in the tracker after that.</div>}
     </div>
   );
 }
@@ -10052,6 +10073,7 @@ function ImportExportModal({ section: initialSection = "import", onClose, proper
                 const r = exportRfpDetails(data || [], properties, null);
                 setExportNote(`Downloaded RFP Details: ${r.providers} provider proposal(s), ${r.items} itemized terms.`);
               }}>Download</button>)}
+            <RfpTemplatesCards supabaseClient={supabaseClient} mode="export" card={card} />
             {card("Master Export", "Download every property, its attributes, phases and notes history as an Excel file.",
               <button className="btn-primary" onClick={() => { onExport(); }}>Download</button>)}
             {exportNote && <div style={{ fontSize: 13, opacity: 0.85, marginTop: 6 }}>{exportNote}</div>}
@@ -10070,6 +10092,7 @@ function ImportExportModal({ section: initialSection = "import", onClose, proper
               <button className="btn-primary" onClick={() => reset("isp")}>Choose</button>)}
             {card("RFPs", "Upload the RFPs you send to providers, and consolidated RFPs, for one or many properties at once. Each file is paired to its property from the file name, and you can change the pairing before uploading. They open from View RFP on the property record.",
               <button className="btn-primary" onClick={() => reset("rfp")}>Choose</button>)}
+            <RfpTemplatesCards supabaseClient={supabaseClient} mode="import" card={card} />
             {card("Site Plans", "Upload site plans (usually PDFs) for one or many properties at once. Each file is paired to its property from the file name, and you can change the pairing before uploading. They show under Site Plans on the property record.",
               <button className="btn-primary" onClick={() => reset("siteplans")}>Choose</button>)}
             {card("Building Systems Contracts", "Upload building systems contracts (access control, smart home, intercom, cameras and the like) for one or many properties at once. Each file is paired to its property from the file name, and you can change the pairing before uploading. They show under Building Systems Contracts on the property record.",
