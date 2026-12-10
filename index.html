@@ -7,6 +7,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
@@ -596,6 +597,26 @@
         .cl2-todo-focus { background: rgba(0,119,212,.10); border-radius: 6px; }
         .cl2-skip-tag { font-size: 10px; margin-left: 6px; padding: 0 5px; border-radius: 4px; background: #3a4a6e; color: #d6e0f3; text-transform: uppercase; }
         .cl2-empty { font-size: 12px; padding: 2px 0; }
+        .rfps { font-size: 12.5px; }
+        .rfps-head { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; flex-wrap: wrap; }
+        .rfps-list { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow-y: auto; border: 1px solid rgba(255,255,255,.08); border-radius: 6px; padding: 4px; margin-bottom: 8px; }
+        .rfps:not(.rfps-compact) .rfps-list { max-height: 340px; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+        .rfps-prov { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 3px 6px; border-radius: 4px; cursor: pointer; }
+        .rfps-prov:hover { background: rgba(255,255,255,.05); }
+        .rfps-prov.on { background: rgba(140,200,255,.10); }
+        .rfps-name { font-weight: 600; }
+        .rfps-tag { font-size: 10.5px; padding: 0 6px; border-radius: 9px; background: rgba(255,255,255,.08); opacity: .9; }
+        .rfps-tag.warn { background: rgba(255,217,138,.14); color: #ffd98a; }
+        .rfps-tag.dimtag { opacity: .55; }
+        .rfps-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
+        .rfps-f { display: flex; flex-direction: column; gap: 2px; flex: 1 1 150px; min-width: 0; }
+        .rfps-f > span { font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; opacity: .7; }
+        .rfps-f input, .rfps-f textarea { width: 100%; box-sizing: border-box; }
+        .rfps-wide { flex-basis: 100%; }
+        .rfps-compact .rfps-f { flex-basis: 120px; }
+        .rfps-send { border-top: 1px solid rgba(255,255,255,.08); padding: 4px 0; }
+        .rfps-send-head { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+        .rfps-record > summary { list-style: revert; }
         .cl2-link { background: none; border: 0; padding: 0; color: #8cc8ff; cursor: pointer; font: inherit; font-size: 12px; white-space: nowrap; text-decoration: underline; }
         .cl2-check { display: flex; align-items: center; gap: 8px; font-size: 12.5px; padding: 3px 0; cursor: pointer; }
         .cl2-details { border-top: 1px solid rgba(255,255,255,.08); padding: 4px 0; }
@@ -1766,11 +1787,11 @@ function rfpTemplate(done) {
   return finishTemplate([
     TD(0, "Prep"),
     TD(1, "Prepare RFP package (scope, requirements, timeline)", AS, { panel: ["rfpDocs"] }),
-    TD(1, "Identify qualified ISP/vendor candidates", AS, { panel: ["broadband"] }),
+    TD(1, "Identify qualified ISP/vendor candidates", AS, { panel: ["rfpSend", "broadband"] }),
     TD(1, "Obtain feedback from client as necessary", AS, { optional: true, emailTemplates: [{ label: "Email template", subject: "Requesting Your Feedback — {{property}} RFP", body: "Hi,\n\nBefore we issue the RFP for {{property}}, we wanted to check in for any feedback on scope or vendor candidates.\n\nBest,\nGreystar Advisory Services" }] }),
     TD(1, "RFP contract added into the tracker", AS, { panel: ["terms", "contractDocs"] }),
     TD(0, "Vendors"),
-    TD(1, "Issue RFP to vendors", AS, { panel: ["rfpDocs"], emailTemplates: [{ label: "Email template", subject: "RFP Issued — {{property}}", body: "Hi,\n\nThe RFP for {{property}} has been issued to qualified vendors. We will follow up once proposals are received.\n\nBest,\nGreystar Advisory Services" }] }),
+    TD(1, "Issue RFP to vendors", AS, { panel: ["rfpSend", "rfpDocs"], emailTemplates: [{ label: "Email template", subject: "RFP Issued — {{property}}", body: "Hi,\n\nThe RFP for {{property}} has been issued to qualified vendors. We will follow up once proposals are received.\n\nBest,\nGreystar Advisory Services" }] }),
     TD(1, "Vendor proposals/bids received", AS, { panel: ["rfpProposals"] }),
     TD(1, "Evaluate bids and compare vendors", AS, { panel: ["rfpProposals"] }),
     TD(0, "Clients"),
@@ -5736,6 +5757,10 @@ function ProgramModal({ property, onClose, onOpenPhase, onSetManualStatus, onSet
             </div>
           );
         })()}
+        <details className="rfps-record" style={{ marginBottom: 18 }}>
+          <summary className="field-label" style={{ cursor: "pointer" }}>Provider selection &amp; RFP send</summary>
+          <RfpSendPanel property={property} supabaseClient={supabaseClient} userEmail={currentUserEmail} rfpProposals={rfpProposals} />
+        </details>
         <SitePlansSection property={property} supabaseClient={supabaseClient} userEmail={currentUserEmail} />
         <DocShelfSection cfg={DOC_SHELVES.buildingsystems} property={property} supabaseClient={supabaseClient} userEmail={currentUserEmail} />
           </div>
@@ -5931,7 +5956,7 @@ function migrateChecklist(program) {
 // then the phase's own defaults.
 const PHASE_DEFAULT_PANELS = {
   prospecting: ["property", "contacts", "callNotes"], advisory: ["terms", "contractDocs"], dueDiligence: ["ispContracts", "ispSummary", "decision"],
-  rfp: ["rfpDocs", "rfpProposals"], incumbentNegotiation: ["ispSummary", "rfpProposals"], programDesign: ["contacts", "sitePlans"],
+  rfp: ["rfpSend", "rfpDocs", "rfpProposals"], incumbentNegotiation: ["ispSummary", "rfpProposals"], programDesign: ["contacts", "sitePlans"],
   contractingLegal: ["legal"], deployment: ["contacts", "sitePlans"], postDeploymentValidation: ["broadband"], ongoing: ["ispSummary", "contacts"],
   planning: ["terms", "contractDocs", "callNotes"], planningGapLive: ["terms", "contractDocs", "callNotes"],
 };
@@ -5940,11 +5965,24 @@ const PANEL_TITLES = {
   discoveryFlags: "Additional client needs", terms: "Contracted services & fees", contractDocs: "Advisory contract",
   billing: "Billing milestones", ispRequest: "ISP contract request", ispContracts: "ISP contracts on file",
   ispSummary: "ISP contract summary", legal: "Legal review", econModel: "Economic model", broadband: "Broadband (FCC)",
-  dealTerms: "Deal terms & wiring", decision: "Next step", rfpDocs: "RFP documents", rfpProposals: "Provider proposals", sitePlans: "Site plans",
+  dealTerms: "Deal terms & wiring", decision: "Next step", rfpSend: "Provider selection & RFP send", rfpDocs: "RFP documents", rfpProposals: "Provider proposals", sitePlans: "Site plans",
 };
+// Panels added to existing to-dos after they were saved on a property (stored to-dos keep their old panel list).
+const TODO_PANEL_ADDS = {
+  "Identify qualified ISP/vendor candidates": ["rfpSend"],
+  "Issue RFP to vendors": ["rfpSend"],
+  "Vendor proposals/bids received": ["rfpSend"],
+};
+function todoPanels(t) {
+  if (!t) return null;
+  const add = TODO_PANEL_ADDS[t.text] || [];
+  if (!add.length) return t.panel || null;
+  const out = [...add]; (t.panel || []).forEach((k) => { if (!out.includes(k)) out.push(k); });
+  return out;
+}
 function panelsForPhase(phaseKey, todos) {
   const out = [];
-  (todos || []).forEach((t) => (t.panel || []).forEach((k) => { if (!out.includes(k)) out.push(k); }));
+  (todos || []).forEach((t) => (todoPanels(t) || []).forEach((k) => { if (!out.includes(k)) out.push(k); }));
   (PHASE_DEFAULT_PANELS[phaseKey] || []).forEach((k) => { if (!out.includes(k)) out.push(k); });
   return out;
 }
@@ -6065,6 +6103,486 @@ const ISP_SUMMARY_FIELDS = [
 const LEGAL_FIELDS = [["termination_terms", "Termination", "text-long"], ["renewal_terms", "Renewal", "text-long"], ["exclusivity_detail", "Exclusivity", "text-long"]];
 const COUNSEL_STATUSES = ["Not sent", "Sent to counsel", "In review", "Review complete"];
 const fmtMoneyMaybe = (n) => n == null || n === "" ? null : (typeof FMT_MONEY === "function" ? FMT_MONEY(Number(n)) : `$${Number(n).toLocaleString()}`);
+
+// ---- RFP workbook filler: edits cells in the template .xlsx in place (keeps styles, dropdowns, hidden tabs) ----
+const RFPX_NS_MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+function rfpxEsc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
+function rfpxColNum(col) { let n = 0; for (const ch of col) n = n * 26 + (ch.charCodeAt(0) - 64); return n; }
+function rfpxSplit(ref) { const m = /^([A-Z]+)(\d+)$/.exec(ref); return { col: m[1], row: Number(m[2]) }; }
+// Excel serial date (1900 system) for a yyyy-mm-dd string
+function rfpxSerial(iso) { const [y, m, d] = String(iso).slice(0, 10).split("-").map(Number); return Math.round((Date.UTC(y, m - 1, d) - Date.UTC(1899, 11, 30)) / 86400000); }
+async function rfpxSheetPaths(zip) {
+  const wb = await zip.file("xl/workbook.xml").async("string");
+  const rels = await zip.file("xl/_rels/workbook.xml.rels").async("string");
+  const map = {};
+  const relMap = {};
+  rels.replace(/<Relationship\b[^>]*>/g, (tag) => {
+    const id = (/\bId="([^"]+)"/.exec(tag) || [])[1], tgt = (/\bTarget="([^"]+)"/.exec(tag) || [])[1];
+    if (id && tgt) relMap[id] = tgt.replace(/^\/?xl\//, "").replace(/^\//, "");
+    return tag;
+  });
+  wb.replace(/<sheet\b[^>]*>/g, (tag) => {
+    const name = (/\bname="([^"]+)"/.exec(tag) || [])[1], rid = (/\br:id="([^"]+)"/.exec(tag) || [])[1];
+    if (name && rid && relMap[rid]) map[name.replace(/&amp;/g, "&").replace(/&apos;/g, "'").replace(/&quot;/g, '"')] = "xl/" + relMap[rid];
+    return tag;
+  });
+  return map;
+}
+// value: string -> inline string; number -> number; {date:"yyyy-mm-dd"} -> serial; null/"" -> clear
+function rfpxCellXml(ref, style, value) {
+  const s = style ? ` s="${style}"` : "";
+  if (value == null || value === "") return `<c r="${ref}"${s}/>`;
+  if (typeof value === "object" && value.date) return `<c r="${ref}"${s}><v>${rfpxSerial(value.date)}</v></c>`;
+  if (typeof value === "number" && isFinite(value)) return `<c r="${ref}"${s}><v>${value}</v></c>`;
+  return `<c r="${ref}"${s} t="inlineStr"><is><t xml:space="preserve">${rfpxEsc(value)}</t></is></c>`;
+}
+function rfpxSetCells(xml, cells) {
+  // cells: { "B4": value, ... }
+  const byRow = {};
+  Object.entries(cells).forEach(([ref, v]) => { const { row } = rfpxSplit(ref); (byRow[row] = byRow[row] || []).push([ref, v]); });
+  const sdStart = xml.indexOf("<sheetData");
+  if (sdStart < 0) throw new Error("No sheetData in sheet");
+  // normalise <sheetData/>
+  xml = xml.replace(/<sheetData\s*\/>/, "<sheetData></sheetData>");
+  const open = xml.indexOf(">", xml.indexOf("<sheetData")) + 1, close = xml.indexOf("</sheetData>");
+  let body = xml.slice(open, close);
+  for (const [rowStr, list] of Object.entries(byRow)) {
+    const r = Number(rowStr);
+    const rowRe = new RegExp(`<row\\b[^>]*\\br="${r}"[^>]*?(?:/>|>[\\s\\S]*?</row>)`);
+    let m = rowRe.exec(body);
+    let rowXml;
+    if (!m) {
+      rowXml = `<row r="${r}"></row>`;
+      // insert in row order
+      const rows = [...body.matchAll(/<row\b[^>]*\br="(\d+)"/g)];
+      const after = rows.find((x) => Number(x[1]) > r);
+      const at = after ? after.index : body.length;
+      body = body.slice(0, at) + rowXml + body.slice(at);
+      m = rowRe.exec(body);
+    }
+    rowXml = m[0].replace(/^(<row\b[^>]*?)\/>$/, "$1></row>");
+    const head = rowXml.slice(0, rowXml.indexOf(">") + 1);
+    let inner = rowXml.slice(head.length, rowXml.length - "</row>".length);
+    for (const [ref, v] of list) {
+      const cellRe = new RegExp(`<c\\b[^>]*\\br="${ref}"[^>]*?(?:/>|>[\\s\\S]*?</c>)`);
+      const cm = cellRe.exec(inner);
+      if (cm) {
+        const style = (/\bs="(\d+)"/.exec(cm[0].slice(0, cm[0].indexOf(">") + 1)) || [])[1];
+        inner = inner.slice(0, cm.index) + rfpxCellXml(ref, style, v) + inner.slice(cm.index + cm[0].length);
+      } else {
+        const cols = [...inner.matchAll(/<c\b[^>]*\br="([A-Z]+)\d+"/g)];
+        const want = rfpxColNum(rfpxSplit(ref).col);
+        const after = cols.find((x) => rfpxColNum(x[1]) > want);
+        const at = after ? after.index : inner.length;
+        inner = inner.slice(0, at) + rfpxCellXml(ref, null, v) + inner.slice(at);
+      }
+    }
+    // drop the spans hint, it may no longer be right
+    const newRow = head.replace(/\sspans="[^"]*"/, "") + inner + "</row>";
+    body = body.slice(0, m.index) + newRow + body.slice(m.index + m[0].length);
+  }
+  return xml.slice(0, open) + body + xml.slice(close);
+}
+// fills: { "Sheet name": { "A1": value } }
+async function rfpxFill(JSZipLib, templateBytes, fills) {
+  const zip = await JSZipLib.loadAsync(templateBytes);
+  const paths = await rfpxSheetPaths(zip);
+  for (const [sheet, cells] of Object.entries(fills)) {
+    const p = paths[sheet];
+    if (!p || !zip.file(p)) throw new Error(`Template has no "${sheet}" tab`);
+    const xml = await zip.file(p).async("string");
+    zip.file(p, rfpxSetCells(xml, cells));
+  }
+  // recalculate formulas when the provider opens it
+  let wb = await zip.file("xl/workbook.xml").async("string");
+  if (/<calcPr\b/.test(wb)) wb = wb.replace(/<calcPr\b([^>]*?)\/?>/, (t, a) => `<calcPr${a.replace(/\sfullCalcOnLoad="[^"]*"/, "")} fullCalcOnLoad="1"/>`);
+  else wb = wb.replace("</workbook>", `<calcPr fullCalcOnLoad="1"/></workbook>`);
+  zip.file("xl/workbook.xml", wb);
+  if (zip.file("xl/calcChain.xml")) {
+    zip.remove("xl/calcChain.xml");
+    let ct = await zip.file("[Content_Types].xml").async("string");
+    ct = ct.replace(/<Override[^>]*calcChain[^>]*\/>/, "");
+    zip.file("[Content_Types].xml", ct);
+    let rels = await zip.file("xl/_rels/workbook.xml.rels").async("string");
+    rels = rels.replace(/<Relationship[^>]*calcChain[^>]*\/>/, "");
+    zip.file("xl/_rels/workbook.xml.rels", rels);
+  }
+  return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+}
+
+// ---- What goes where in the template (matches rfp_templates.field_map) ----
+function rfpxPack(list, rows) {
+  // rows: ["A39", ... ]; list longer than rows -> extras joined into the last row
+  const out = {}; const L = (list || []).map((s) => String(s).trim()).filter(Boolean);
+  rows.forEach((ref, i) => {
+    if (i < rows.length - 1) out[ref] = L[i] || null;
+    else out[ref] = L.slice(i).join("  ") || null;
+  });
+  return out;
+}
+function rfpxRange(col, a, b) { const r = []; for (let i = a; i <= b; i++) r.push(col + i); return r; }
+function rfpxBuildFills(f, provider) {
+  // f: the send form; provider: providers row
+  const pl = {
+    A1: `${String(f.client || f.propertyName || "").toUpperCase()} — PROPERTY LIST  (Internal Use — Feeds RFP Response Form)`,
+    A4: 1, B4: f.propertyName || null, C4: f.address || null, D4: f.city || null, E4: f.state || null,
+    F4: f.zip ? (isNaN(Number(f.zip)) ? f.zip : Number(f.zip)) : null, G4: f.beds ? Number(f.beds) : null, H4: f.units ? Number(f.units) : null,
+    I4: f.buildings ? Number(f.buildings) : null, J4: f.stories ? Number(f.stories) : null, K4: f.projectType || null, L4: f.constructionType || null,
+    M4: f.website || null, N4: f.capRate ? Number(f.capRate) : null, O4: f.residentFee ? Number(f.residentFee) : null, P4: f.cabling || null,
+  };
+  const notes = {
+    A2: `This Request for Proposal (RFP) has been prepared and distributed by Greystar and ROVR Insights (ROVR) on behalf of ${f.client || "the owner"} (Customer) for ${f.projectDescriptor || "a property"}${f.city ? ` located in ${f.city}${f.stateName || f.state ? `, ${f.stateName || f.state}` : ""}` : ""}.`,
+    A5: f.summary || null,
+    B28: f.contactName || null, C28: f.contactEmail || null, D28: f.contactPhone || null,
+    B29: f.contractStart || "TBD", B30: f.rfpType || null,
+    B31: f.submittalDate ? { date: f.submittalDate } : null, B32: f.dueDate ? { date: f.dueDate } : null,
+    B33: f.drawings || null, A36: f.existingDesign || "N/A",
+    ...rfpxPack(f.proposalRequirements, rfpxRange("A", 39, 45)),
+    ...rfpxPack(f.onboardingRequirements, rfpxRange("A", 48, 50)),
+    ...rfpxPack(f.additionalGuidelines, rfpxRange("A", 53, 56)),
+  };
+  const resp = {
+    A1: `${f.client || f.propertyName || ""} — MANAGED INTERNET SERVICES RFP RESPONSE`,
+    AF5: f.contractTerm || null,
+  };
+  const pms = (provider && provider.pms_integrations) || [];
+  if (pms.length) resp.J5 = pms.join(", ");
+  return { "Property List (ROVR)": pl, "RFP Notes": notes, "RFP Response": resp };
+}
+
+// ---- Email drafts (.eml) and calendar (.ics) ----
+function rfpxB64(bytes) {
+  if (typeof Buffer !== "undefined") return Buffer.from(bytes).toString("base64");
+  let s = ""; const CH = 0x8000;
+  for (let i = 0; i < bytes.length; i += CH) s += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+  return btoa(s);
+}
+function rfpxUtf8B64(str) { return rfpxB64(new TextEncoder().encode(str)); }
+function rfpxWrap76(s) { return s.replace(/(.{76})/g, "$1\r\n"); }
+function rfpxHdr(s) { return /^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${rfpxUtf8B64(s)}?=`; }
+function rfpxFillText(tpl, vars) { return String(tpl || "").replace(/\{\{(\w+)\}\}/g, (m, k) => (vars[k] != null ? vars[k] : "")); }
+function rfpxHtml(text) {
+  const esc = (t) => rfpxEsc(t);
+  const blocks = String(text).split(/\n\s*\n/);
+  return blocks.map((b) => {
+    const lines = b.split("\n");
+    if (lines.every((l) => /^\s*[-•]\s+/.test(l))) return `<ul>${lines.map((l) => `<li>${esc(l.replace(/^\s*[-•]\s+/, ""))}</li>`).join("")}</ul>`;
+    return `<p>${lines.map(esc).join("<br>")}</p>`;
+  }).join("\n");
+}
+// attachments: [{ name, type, bytes:Uint8Array }]
+function rfpxEml({ from, to, cc, subject, text, attachments }) {
+  const b = "=_rfp_" + Math.random().toString(36).slice(2), alt = "=_alt_" + Math.random().toString(36).slice(2);
+  const L = [];
+  L.push("X-Unsent: 1");
+  if (from) L.push(`From: ${from}`);
+  L.push(`To: ${(to || []).join(", ")}`);
+  if (cc && cc.length) L.push(`Cc: ${cc.join(", ")}`);
+  L.push(`Subject: ${rfpxHdr(subject || "")}`);
+  L.push("MIME-Version: 1.0");
+  L.push(`Content-Type: multipart/mixed; boundary="${b}"`);
+  L.push("");
+  L.push(`--${b}`);
+  L.push(`Content-Type: multipart/alternative; boundary="${alt}"`);
+  L.push("");
+  L.push(`--${alt}`);
+  L.push("Content-Type: text/plain; charset=UTF-8");
+  L.push("Content-Transfer-Encoding: base64");
+  L.push("");
+  L.push(rfpxWrap76(rfpxUtf8B64(text || "")));
+  L.push(`--${alt}`);
+  L.push("Content-Type: text/html; charset=UTF-8");
+  L.push("Content-Transfer-Encoding: base64");
+  L.push("");
+  L.push(rfpxWrap76(rfpxUtf8B64(`<html><body style="font-family:Calibri,Arial,sans-serif;font-size:11pt">${rfpxHtml(text || "")}</body></html>`)));
+  L.push(`--${alt}--`);
+  for (const a of attachments || []) {
+    L.push(`--${b}`);
+    L.push(`Content-Type: ${a.type || "application/octet-stream"}; name="${rfpxHdr(a.name)}"`);
+    L.push("Content-Transfer-Encoding: base64");
+    L.push(`Content-Disposition: attachment; filename="${rfpxHdr(a.name)}"`);
+    L.push("");
+    L.push(rfpxWrap76(rfpxB64(a.bytes)));
+  }
+  L.push(`--${b}--`);
+  L.push("");
+  return L.join("\r\n");
+}
+function rfpxIcsDate(iso) { return String(iso).slice(0, 10).replace(/-/g, ""); }
+function rfpxIcsEsc(s) { return String(s || "").replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r?\n/g, "\\n"); }
+// events: [{ date:"yyyy-mm-dd", title, description }]
+function rfpxIcs(events, uidBase) {
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+  const L = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Greystar Advisory Services Tracker//RFP//EN", "CALSCALE:GREGORIAN", "METHOD:PUBLISH"];
+  events.forEach((e, i) => {
+    const d = new Date(e.date + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + 1);
+    L.push("BEGIN:VEVENT", `UID:${uidBase}-${i}@advisory-tracker`, `DTSTAMP:${stamp}`, `DTSTART;VALUE=DATE:${rfpxIcsDate(e.date)}`,
+      `DTEND;VALUE=DATE:${d.toISOString().slice(0, 10).replace(/-/g, "")}`, `SUMMARY:${rfpxIcsEsc(e.title)}`, `DESCRIPTION:${rfpxIcsEsc(e.description)}`,
+      "TRANSP:TRANSPARENT", "BEGIN:VALARM", "ACTION:DISPLAY", `DESCRIPTION:${rfpxIcsEsc(e.title)}`, "TRIGGER:-PT15H", "END:VALARM", "END:VEVENT");
+  });
+  L.push("END:VCALENDAR");
+  return L.join("\r\n");
+}
+function rfpxAddDays(iso, n) { const d = new Date(String(iso).slice(0, 10) + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+function rfpxMDY(iso) { const [y, m, d] = String(iso).slice(0, 10).split("-"); return `${m}${d}${y}`; }
+function rfpxSafeName(s) { return String(s || "").replace(/[^A-Za-z0-9 ._-]+/g, " ").replace(/\s+/g, " ").trim(); }
+
+// ---- Provider selection & RFP send (to-do workflow tile + property record) ----
+// Pick providers (multi-select), fill the RFP template once per provider with what the tracker and the
+// provider RFI data already know, and download Scott's email drafts (.eml with the workbook attached) plus a
+// calendar file for the due date and the one-week reminder. Scott reviews and sends from his own mail app.
+const RFPS_STATUS = { drafted: ["Drafted", "#9fb3c8"], sent: ["Sent", "#8cc8ff"], responded: ["Responded", "#7ee2a8"], declined: ["Declined", "#ff8f86"], pending: ["Pending", "#9fb3c8"] };
+const rfpsLines = (s) => String(s || "").split(/\r?\n/).map((x) => x.replace(/^\s*[-•]\s*/, "").trim()).filter(Boolean);
+const rfpsStateNames = { AL: "Alabama", AK: "Alaska", AZ: "Arizona", AR: "Arkansas", CA: "California", CO: "Colorado", CT: "Connecticut", DE: "Delaware", DC: "District of Columbia", FL: "Florida", GA: "Georgia", HI: "Hawaii", ID: "Idaho", IL: "Illinois", IN: "Indiana", IA: "Iowa", KS: "Kansas", KY: "Kentucky", LA: "Louisiana", ME: "Maine", MD: "Maryland", MA: "Massachusetts", MI: "Michigan", MN: "Minnesota", MS: "Mississippi", MO: "Missouri", MT: "Montana", NE: "Nebraska", NV: "Nevada", NH: "New Hampshire", NJ: "New Jersey", NM: "New Mexico", NY: "New York", NC: "North Carolina", ND: "North Dakota", OH: "Ohio", OK: "Oklahoma", OR: "Oregon", PA: "Pennsylvania", RI: "Rhode Island", SC: "South Carolina", SD: "South Dakota", TN: "Tennessee", TX: "Texas", UT: "Utah", VT: "Vermont", VA: "Virginia", WA: "Washington", WV: "West Virginia", WI: "Wisconsin", WY: "Wyoming" };
+function rfpsB64ToBytes(b64) { const s = atob(b64); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; }
+function rfpsDownload(name, bytesOrText, type) {
+  const blob = new Blob([bytesOrText], { type: type || "application/octet-stream" });
+  const url = URL.createObjectURL(blob); const a = document.createElement("a");
+  a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+function rfpsDefaultForm(property, tpl) {
+  const a = (property.program || {}).attributes || {}, d = (tpl && tpl.defaults) || {};
+  const pt = String(a["Project Type"] || "");
+  const isNew = /new|construct|develop|lease/i.test(pt);
+  return {
+    client: a.Client || "", propertyName: property.name || "", address: a.Address || "", city: a.City || "", state: a.State || "", zip: a.Zip != null ? String(a.Zip) : "",
+    units: a["Contract Units"] || a.Units || "", beds: "", buildings: "", stories: "", projectType: isNew ? "New Construction" : (pt || ""), constructionType: "", website: "", capRate: "", residentFee: "", cabling: "Cat6a",
+    projectLabel: isNew ? "New Development" : (pt || "Property"), program: d.program || "bulk managed services",
+    summary: "", rfpType: d.rfpType || "", drawings: d.drawings || "", existingDesign: d.existingDesign || "N/A", contractStart: d.contractStart || "TBD", contractTerm: d.contractTerm || "5 Year",
+    contactName: d.contactName || "", contactEmail: d.contactEmail || "", contactPhone: d.contactPhone || "",
+    callouts: (d.callouts || []).join("\n"), proposalRequirements: (d.proposalRequirements || []).join("\n"), onboardingRequirements: (d.onboardingRequirements || []).join("\n"), additionalGuidelines: (d.additionalGuidelines || []).join("\n"),
+    submittalDate: TODAY, dueDate: rfpxAddDays(TODAY, (tpl && tpl.default_due_days) || 30),
+  };
+}
+function RfpSendPanel({ property, supabaseClient, userEmail, rfpProposals, compact }) {
+  const [providers, setProviders] = useState(null);
+  const [tpl, setTpl] = useState(null);
+  const [sends, setSends] = useState([]);
+  const [sel, setSel] = useState(() => new Set());
+  const [form, setForm] = useState(null);
+  const [q, setQ] = useState("");
+  const [extra, setExtra] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const state = String(((property.program || {}).attributes || {}).State || "").toUpperCase();
+  const load = async () => {
+    if (!supabaseClient) return;
+    const [p, t, s] = await Promise.all([
+      supabaseClient.from("providers").select("id,name,aliases,active,programs,states_served,always_include,exclude_note,build_to_rent,student_housing,pms_integrations,rfp_to,rfp_cc,business_lead,notes").eq("active", true).order("name"),
+      supabaseClient.from("rfp_templates").select("*").eq("active", true).order("id", { ascending: false }).limit(1),
+      supabaseClient.from("rfp_sends").select("*, rfp_send_recipients(*)").eq("property_code", property.code).order("created_at", { ascending: false }),
+    ]);
+    if (p.error) { setMsg(`Couldn't load providers: ${p.error.message}`); return; }
+    setProviders(p.data || []);
+    const tp = (t.data || [])[0] || null; setTpl(tp);
+    setSends(s.data || []);
+    setForm((f) => f || rfpsDefaultForm(property, tp));
+    setSel((cur) => cur.size ? cur : new Set((p.data || []).filter((x) => x.always_include).map((x) => x.id)));
+  };
+  useEffect(() => { load(); }, [property.code]);
+  if (!providers || !form) return <div className="dim cl2-empty">{msg || "Loading providers…"}</div>;
+
+  const mineProps = (rfpProposals || []).filter((x) => x.property_code === property.code);
+  const touched = new Set(mineProps.map((x) => x.provider_id).filter(Boolean));
+  const suggested = (p) => p.always_include || touched.has(p.id) || (state && (p.states_served || []).includes(state));
+  const list = providers.filter((p) => !q || (p.name + " " + (p.aliases || []).join(" ")).toLowerCase().includes(q.toLowerCase()))
+    .sort((a, b) => (suggested(b) - suggested(a)) || a.name.localeCompare(b.name));
+  const toggle = (id) => setSel((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+  const responded = (pid, since) => mineProps.some((x) => x.provider_id === pid && (!since || String(x.created_at || x.received_date || "") >= String(since).slice(0, 10)));
+  const vars = (extraVars) => ({
+    client: form.client || property.name, property: `${property.code} ${property.name}`, project_type: form.projectLabel || "", project_type_lower: String(form.projectLabel || "").toLowerCase(),
+    program: form.program || "", due_date: form.dueDate ? fmtDate(form.dueDate) : "", callouts_bullets: rfpsLines(form.callouts).map((c) => `- ${c}`).join("\n"), ...(extraVars || {}),
+  });
+  const fromLine = () => form.contactEmail ? `${form.contactName ? `${form.contactName} ` : ""}<${form.contactEmail}>` : (tpl && tpl.sender_email) || "";
+
+  const uploadTemplate = async (file) => {
+    if (!file) return;
+    setBusy(true); setMsg("");
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      await rfpxSheetPaths(await JSZip.loadAsync(buf)).then((m) => { if (!m["Property List (ROVR)"] || !m["RFP Notes"] || !m["RFP Response"]) throw new Error("That workbook isn't the RFP template (needs RFP Notes, RFP Response and Property List (ROVR) tabs)."); });
+      let s = ""; for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+      const { error } = await supabaseClient.from("rfp_templates").update({ file_b64: btoa(s), file_name: file.name, version: new Date().toISOString().slice(0, 10), updated_at: new Date().toISOString() }).eq("id", tpl.id);
+      if (error) throw new Error(error.message);
+      setMsg(`Template replaced with ${file.name}.`); await load();
+    } catch (e) { setMsg(e.message); }
+    setBusy(false);
+  };
+
+  const build = async () => {
+    const chosen = providers.filter((p) => sel.has(p.id));
+    if (!chosen.length) { setMsg("Check at least one provider."); return; }
+    if (!tpl || !tpl.file_b64) { setMsg("Upload the blank RFP template first (Template, below)."); return; }
+    if (!form.dueDate) { setMsg("Set a due date."); return; }
+    setBusy(true); setMsg("Building drafts…");
+    try {
+      const tplBytes = rfpsB64ToBytes(tpl.file_b64);
+      const zipOut = new JSZip();
+      const f = {
+        ...form, stateName: rfpsStateNames[String(form.state).toUpperCase()] || form.state,
+        projectDescriptor: /new/i.test(form.projectLabel) ? "a new development" : `a ${String(form.projectLabel || "property").toLowerCase()} project`,
+        proposalRequirements: rfpsLines(form.proposalRequirements), onboardingRequirements: rfpsLines(form.onboardingRequirements), additionalGuidelines: rfpsLines(form.additionalGuidelines),
+      };
+      const extraFiles = await Promise.all(extra.map(async (x) => ({ name: x.name, type: x.type, bytes: new Uint8Array(await x.arrayBuffer()) })));
+      const subject = rfpxFillText(tpl.email_subject, vars());
+      const body = rfpxFillText(tpl.email_body, vars());
+      const stamp = rfpxMDY(form.submittalDate || TODAY);
+      const clientShort = rfpxSafeName(String(form.client || property.name).split(/\s+/)[0]);
+      const missing = [];
+      for (const p of chosen) {
+        const wbBytes = await rfpxFill(JSZip, tplBytes, rfpxBuildFills(f, p));
+        const wbName = `${rfpxSafeName(p.name)} ${clientShort}_Greystar_RFP Response_${stamp}.xlsx`;
+        const to = (p.rfp_to && p.rfp_to.length) ? p.rfp_to : (p.business_lead && p.business_lead.email ? [p.business_lead.email] : []);
+        if (!to.length) missing.push(p.name);
+        const eml = rfpxEml({ from: fromLine(), to, cc: [...(tpl.cc || []), ...(p.rfp_cc || [])], subject, text: body,
+          attachments: [{ name: wbName, type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", bytes: wbBytes }, ...extraFiles] });
+        zipOut.file(`Email drafts/${rfpxSafeName(p.name)} - RFP.eml`, eml);
+        zipOut.file(`Workbooks/${wbName}`, wbBytes);
+      }
+      const remind = rfpxAddDays(form.dueDate, -((tpl && tpl.reminder_days_before) || 7));
+      const names = chosen.map((p) => p.name).join(", ");
+      zipOut.file(`${rfpxSafeName(property.name)} RFP dates.ics`, rfpxIcs([
+        { date: form.dueDate, title: `RFP proposals due: ${property.name} (${property.code})`, description: `Providers: ${names}` },
+        { date: remind, title: `Send RFP reminder: ${property.name} (${property.code})`, description: `Proposals due ${fmtDate(form.dueDate)}. Use Reminder drafts in the tracker. Providers: ${names}` },
+      ], `rfp-${property.code}-${Date.now()}`));
+      zipOut.file("READ ME.txt", [
+        `RFP drafts for ${property.code} ${property.name}, built ${fmtDate(TODAY)}.`, "",
+        "Email drafts: open each .eml file. In Outlook for Windows it opens as an editable draft with the workbook attached; review, add recipients where blank, and Send.",
+        "On a Mac (Outlook or Apple Mail) it may open as a received message: use Forward / Edit as New, or attach the matching file from Workbooks.", "",
+        `Calendar: open the .ics to add the due date (${fmtDate(form.dueDate)}) and the reminder (${fmtDate(remind)}).`,
+        missing.length ? `\nNo RFP email on file for: ${missing.join(", ")}. Add it in the To line (and in the tracker's provider list).` : "",
+      ].join("\n"));
+      const zipBytes = await zipOut.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+      rfpsDownload(`${rfpxSafeName(property.code + " " + property.name)} RFP drafts ${stamp}.zip`, zipBytes, "application/zip");
+      // record the send
+      const ins = await supabaseClient.from("rfp_sends").insert([{ property_code: property.code, template_id: tpl.id, title: subject, rfp_type: form.rfpType, summary: form.summary,
+        callouts: rfpsLines(form.callouts), proposal_requirements: f.proposalRequirements, onboarding_requirements: f.onboardingRequirements, additional_guidelines: f.additionalGuidelines,
+        contract_term: form.contractTerm, submittal_date: form.submittalDate || TODAY, due_date: form.dueDate, status: "drafts_created", created_by: userEmail || null }]).select().single();
+      if (ins.error) throw new Error(`Drafts downloaded, but the send wasn't recorded: ${ins.error.message}`);
+      const rec = await supabaseClient.from("rfp_send_recipients").insert(chosen.map((p) => ({ rfp_send_id: ins.data.id, provider_id: p.id,
+        to_emails: (p.rfp_to && p.rfp_to.length) ? p.rfp_to : (p.business_lead && p.business_lead.email ? [p.business_lead.email] : []), draft_status: "drafted" })));
+      if (rec.error) throw new Error(`Drafts downloaded, but the providers weren't recorded: ${rec.error.message}`);
+      setMsg(`Downloaded ${chosen.length} email draft${chosen.length === 1 ? "" : "s"} and the calendar file.${missing.length ? ` No RFP email on file for ${missing.join(", ")}.` : ""} Mark them sent below once they go out.`);
+      await load();
+    } catch (e) { setMsg(e.message || String(e)); }
+    setBusy(false);
+  };
+
+  const markSent = async (s) => {
+    const now = new Date().toISOString();
+    await supabaseClient.from("rfp_send_recipients").update({ draft_status: "sent", sent_at: now }).eq("rfp_send_id", s.id).eq("draft_status", "drafted");
+    await supabaseClient.from("rfp_sends").update({ status: "sent", updated_at: now }).eq("id", s.id);
+    load();
+  };
+  const setRecStatus = async (r, v) => {
+    const patch = { draft_status: v }; if (v === "sent" && !r.sent_at) patch.sent_at = new Date().toISOString();
+    if (v === "responded" && !r.response_received_at) patch.response_received_at = new Date().toISOString();
+    await supabaseClient.from("rfp_send_recipients").update(patch).eq("id", r.id); load();
+  };
+  const reminders = async (s) => {
+    const open = (s.rfp_send_recipients || []).filter((r) => !["declined", "responded"].includes(r.draft_status) && !responded(r.provider_id, s.created_at));
+    if (!open.length) { setMsg("Every provider on this RFP has responded or declined."); return; }
+    const zipOut = new JSZip();
+    const d = (tpl && tpl.defaults) || {};
+    const subj = `Reminder: ${s.title || "RFP"} due ${fmtDate(s.due_date)}`;
+    const body = rfpxFillText(d.reminderBody || "Hi,\n\nA quick reminder that proposals for {{property}} are due {{due_date}}.\n\nThanks", vars({ due_date: fmtDate(s.due_date) }));
+    open.forEach((r) => { const p = providers.find((x) => x.id === r.provider_id) || { name: `Provider ${r.provider_id}` };
+      zipOut.file(`${rfpxSafeName(p.name)} - reminder.eml`, rfpxEml({ from: fromLine(), to: r.to_emails || [], cc: (tpl && tpl.cc) || [], subject: subj, text: body, attachments: [] })); });
+    rfpsDownload(`${rfpxSafeName(property.code)} RFP reminders ${rfpxMDY(TODAY)}.zip`, await zipOut.generateAsync({ type: "uint8array" }), "application/zip");
+    await supabaseClient.from("rfp_send_recipients").update({ reminder_sent_at: new Date().toISOString() }).in("id", open.map((r) => r.id));
+    setMsg(`Downloaded ${open.length} reminder draft${open.length === 1 ? "" : "s"}.`); load();
+  };
+
+  const inp = (k, label, type, w) => (
+    <label className="rfps-f" style={w ? { flexBasis: w } : null}><span>{label}</span><input className="cl2-input" type={type || "text"} value={form[k] || ""} onChange={set(k)} /></label>
+  );
+  const area = (k, label, rows) => (<label className="rfps-f rfps-wide"><span>{label}</span><textarea className="cl2-input" rows={rows || 3} value={form[k] || ""} onChange={set(k)} /></label>);
+  return (
+    <div className={`rfps ${compact ? "rfps-compact" : ""}`}>
+      <div className="rfps-head">
+        <span className="dim" style={{ fontSize: 12 }}>{sel.size} of {providers.length} providers selected</span>
+        <input className="cl2-input" placeholder="Find a provider" value={q} onChange={(e) => setQ(e.target.value)} style={{ flex: 1, minWidth: 90 }} />
+      </div>
+      <div className="rfps-list">
+        {list.map((p) => (
+          <label key={p.id} className={`rfps-prov ${sel.has(p.id) ? "on" : ""}`} title={[p.exclude_note, p.notes].filter(Boolean).join(" · ")}>
+            <input type="checkbox" checked={sel.has(p.id)} onChange={() => toggle(p.id)} />
+            <span className="rfps-name">{p.name}</span>
+            {p.always_include && <span className="rfps-tag">every RFP</span>}
+            {touched.has(p.id) && <span className="rfps-tag">on this property</span>}
+            {(p.pms_integrations || []).length > 0 && <span className="rfps-tag" title="Pre-filled on their RFP">PMS: {p.pms_integrations.join(", ")}</span>}
+            {p.exclude_note && <span className="rfps-tag warn">check market</span>}
+            {!(p.rfp_to || []).length && !(p.business_lead && p.business_lead.email) && <span className="rfps-tag dimtag">no email</span>}
+          </label>
+        ))}
+      </div>
+      <div className="rfps-row">
+        {inp("dueDate", "Proposals due", "date")}
+        {inp("contractTerm", "Contract term")}
+      </div>
+      <details className="cl2-details" open={!compact}>
+        <summary>RFP details{compact ? " (prefilled from the property and template)" : ""}</summary>
+        <div className="rfps-row">
+          {inp("client", "Owner / client")}{inp("propertyName", "Property name")}{inp("projectLabel", "RFP for (e.g. New Development)")}{inp("program", "Program")}
+          {inp("address", "Address")}{inp("city", "City")}{inp("state", "State", null, "70px")}{inp("zip", "Zip", null, "80px")}
+          {inp("units", "Units", "number", "80px")}{inp("beds", "Beds", "number", "80px")}{inp("buildings", "Buildings", "number", "80px")}{inp("stories", "Stories", "number", "80px")}
+          {inp("projectType", "Project type")}{inp("constructionType", "Construction type")}{inp("cabling", "Network cabling")}{inp("website", "Website")}
+          {inp("residentFee", "Resident internet fee ($/mo)", "number")}{inp("capRate", "Cap rate (%)", "number")}
+          {inp("rfpType", "RFP type")}{inp("drawings", "Drawings / site plans")}{inp("contractStart", "Est. contract start")}{inp("submittalDate", "Submittal date", "date")}
+          {inp("contactName", "RFP contact")}{inp("contactEmail", "Contact email")}{inp("contactPhone", "Contact phone")}
+          {area("summary", "Summary (RFP Notes)", 3)}
+          {area("callouts", "Email call-outs, one per line (highlight what's different on this RFP)", 3)}
+          {area("proposalRequirements", "Proposal requirements, one per line", 5)}
+          {area("onboardingRequirements", "Resident onboarding, one per line", 3)}
+          {area("additionalGuidelines", "Additional guidelines, one per line", 3)}
+          {inp("existingDesign", "Existing design")}
+        </div>
+        <label className="rfps-f rfps-wide"><span>Attach to every email (e.g. LV drawings)</span>
+          <input type="file" multiple onChange={(e) => setExtra(Array.from(e.target.files || []))} /></label>
+      </details>
+      <div className="rfps-row" style={{ alignItems: "center" }}>
+        <button className="btn-primary" disabled={busy} onClick={build}>{busy ? "Working…" : `Build email drafts (${sel.size})`}</button>
+        <span className="dim" style={{ fontSize: 11.5 }}>One workbook per provider, pre-filled · .eml drafts from {form.contactName || "Scott"} · due date + reminder .ics</span>
+      </div>
+      {msg && <div className="cl2-guide" style={{ fontStyle: "normal" }}>{msg}</div>}
+
+      {sends.length > 0 && <div className="rfps-hist">
+        <div className="field-label" style={{ margin: "10px 0 4px" }}>Sent RFPs</div>
+        {sends.map((s) => (
+          <div key={s.id} className="rfps-send">
+            <div className="rfps-send-head">
+              <span><b>{fmtDate(String(s.created_at).slice(0, 10))}</b> · due {s.due_date ? fmtDate(s.due_date) : "—"} · {(s.rfp_send_recipients || []).length} providers</span>
+              <span style={{ display: "flex", gap: 8 }}>
+                {s.status === "drafts_created" && <button className="cl2-link" onClick={() => markSent(s)}>Mark all sent</button>}
+                <button className="cl2-link" onClick={() => reminders(s)}>Reminder drafts</button>
+              </span>
+            </div>
+            {(s.rfp_send_recipients || []).map((r) => {
+              const p = providers.find((x) => x.id === r.provider_id) || {};
+              const st = responded(r.provider_id, s.created_at) && r.draft_status !== "declined" ? "responded" : r.draft_status;
+              const [lab, col] = RFPS_STATUS[st] || [st, "#9fb3c8"];
+              return (
+                <div key={r.id} className="cl2-row" style={{ fontSize: 12 }}>
+                  <span>{p.name || `Provider ${r.provider_id}`}{r.reminder_sent_at ? <span className="dim"> · reminded {fmtDate(String(r.reminder_sent_at).slice(0, 10))}</span> : null}</span>
+                  <select className="cl2-input" value={st} style={{ color: col, width: "auto" }} onChange={(e) => setRecStatus(r, e.target.value)}>
+                    {Object.entries(RFPS_STATUS).filter(([k]) => k !== "pending").map(([k, [l]]) => <option key={k} value={k}>{l}</option>)}
+                  </select>
+                </div>
+              );
+            })}
+          </div>
+        ))}
+      </div>}
+
+      <details className="cl2-details">
+        <summary>Template{tpl ? `: ${tpl.file_name || tpl.name}${tpl.file_b64 ? "" : " (file not uploaded yet)"}` : ""}</summary>
+        <div className="dim" style={{ fontSize: 11.5, margin: "4px 0" }}>The blank RFP workbook every draft is built from. Replace it when Scott updates the template; the email text and default requirements are stored with it.</div>
+        <input type="file" accept=".xlsx" disabled={busy || !tpl} onChange={(e) => uploadTemplate(e.target.files && e.target.files[0])} />
+      </details>
+    </div>
+  );
+}
 
 function ChecklistDataPanel({ panelKey, property, todos, ispList, rfpProposals, rfpDocs, callNotes, supabaseClient, userEmail, guidance, onPatchProgram, onUpdateAttribute, onSetNextStep, onIspChanged, onLog, onOpenIspContracts, onOpenRfp }) {
   const program = property.program;
@@ -6258,6 +6776,8 @@ function ChecklistDataPanel({ panelKey, property, todos, ispList, rfpProposals, 
         </div>
       );
     }
+    case "rfpSend":
+      return <RfpSendPanel property={property} supabaseClient={supabaseClient} userEmail={userEmail} rfpProposals={rfpProposals} compact />;
     case "rfpDocs": {
       const docs = rfpDocs || [];
       return <div>{docs.length === 0 ? <div className="dim cl2-empty">No RFP documents yet.</div> : docs.map((d) => (
@@ -6429,7 +6949,7 @@ function TodoListPanel({ todos, subKey, milestoneKey, property, onToggleTodo, on
               ) : <button type="button" className="ds-mini ds-hover" onClick={() => setAddingPartner(i)}>+ handoff</button>)}
             </div>
           )}
-          {(t.flag || t.tag || t.upload || isDerived || t.skipped || (t.panel && onFocusTodo) || (t.due && !t.done) || (t.blocked && !t.done) || t.approvalGate) && (
+          {(t.flag || t.tag || t.upload || isDerived || t.skipped || (todoPanels(t) && onFocusTodo) || (t.due && !t.done) || (t.blocked && !t.done) || t.approvalGate) && (
             <div className="ds-chips">
               {t.flag && <span className="ds-chip flag">⚑ {t.flag}</span>}
               {t.tag && <span className="ds-chip tag2">{t.tag}</span>}
@@ -6439,7 +6959,7 @@ function TodoListPanel({ todos, subKey, milestoneKey, property, onToggleTodo, on
               {t.skipped && <span className="ds-chip tag2">N/A</span>}
               {t.due && !t.done && <span className={`ds-chip ${parseDate(t.due) < parseDate(TODAY) ? "flag" : "tag2"}`}>due {fmtDate(t.due)}</span>}
               {t.blocked && !t.done && <span className="ds-chip flag">blocked</span>}
-              {t.panel && onFocusTodo && <button type="button" className="ds-chip lnk" onClick={() => onFocusTodo(i)}>Data ›</button>}
+              {todoPanels(t) && onFocusTodo && <button type="button" className="ds-chip lnk" onClick={() => onFocusTodo(i)}>Data ›</button>}
             </div>
           )}
           {t.dropdown && onSetNextStep && (
@@ -6572,7 +7092,7 @@ function PhaseModal({ property, phaseKey, onClose, onToggleTodo, onAddTodo, onTo
   const sideKeys = panelProps ? panelsForPhase(storageKeyFor(phaseKey), flatTodos) : [];
   const twoCol = sideKeys.length > 0;
   const focusTodo = focus ? ((phase.subPhases ? ((phase.subPhases.find((sp) => sp.key === focus.subKey) || {}).todos || []) : (phase.todos || []))[focus.idx]) : null;
-  const focusPanels = focusTodo && focusTodo.panel ? focusTodo.panel : null;
+  const focusPanels = focusTodo ? todoPanels(focusTodo) : null;
   const listExtras = { onSkipTodo, guidance };
 
   return (
@@ -10691,7 +11211,9 @@ function parseRfpTemplate(wb, property) {
   const g = sheet.g, title = rfpCellText(g[0][1]);
   const hdr = findHdr(g, /^(description|field)$/i);
   const cols = [];
-  g[hdr].forEach((v, c) => { if (c >= 2 && rfpCellText(v)) cols.push({ c, header: rfpCellText(v) }); });
+  // Skip columns that aren't providers: empty provider slots in the analysis show as 0, and SOURCE / NOTES style columns.
+  const junkHdr = (t) => /^[\s$0-9.,%-]*$/.test(t) || /^(source|notes?|comments?|description|field)\b|source\s*\/\s*notes/i.test(t);
+  g[hdr].forEach((v, c) => { if (c >= 2 && rfpCellText(v) && !junkHdr(rfpCellText(v))) cols.push({ c, header: rfpCellText(v) }); });
   const lastCol = cols.length ? cols[cols.length - 1].c : 2;
   const out = cols.map(({ c, header }) => ({
     col: c, header, provider: rfpProvName(header), key: rfpProvKey(header), program_type: rfpProgOf(header, title),
