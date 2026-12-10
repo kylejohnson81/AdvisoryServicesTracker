@@ -7199,7 +7199,12 @@ function RfpSendPanel({ property, supabaseClient, userEmail, rfpProposals, compa
     setAtpl((t.data || []).find((x) => x.kind === "analysis") || null);
     setSends(s.data || []);
     setForm((f) => f || rfpsDefaultForm(property, tp));
-    setSel((cur) => cur.size ? cur : new Set((p.data || []).filter((x) => x.always_include).map((x) => x.id)));
+    // start with: every-RFP providers, providers that answered this property's RFP (template / response), and the latest send's providers
+    const onRfp = (rfpProposals || []).filter((x) => x.property_code === property.code && x.provider_id && x.source === "rfp_template" && !["declined", "not_pursued"].includes(x.status)).map((x) => x.provider_id);
+    const lastSend = (s.data || [])[0];
+    const lastIds = lastSend ? (lastSend.rfp_send_recipients || []).map((r) => r.provider_id) : [];
+    const activeIds = new Set((p.data || []).map((x) => x.id));
+    setSel((cur) => cur.size ? cur : new Set([...(p.data || []).filter((x) => x.always_include).map((x) => x.id), ...onRfp, ...lastIds].filter((id) => activeIds.has(id))));
   };
   useEffect(() => { load(); }, [property.code]);
   if (!providers || !form) return <div className="dim cl2-empty">{msg || "Loading providers…"}</div>;
@@ -7337,7 +7342,7 @@ function RfpSendPanel({ property, supabaseClient, userEmail, rfpProposals, compa
             <input type="checkbox" checked={sel.has(p.id)} onChange={() => toggle(p.id)} />
             <span className="rfps-name">{p.name}</span>
             {p.always_include && <span className="rfps-tag">every RFP</span>}
-            {touched.has(p.id) && <span className="rfps-tag">on this property</span>}
+            {touched.has(p.id) && <span className="rfps-tag">{mineProps.some((x) => x.provider_id === p.id && x.source === "rfp_template") ? "responded to this RFP" : "on this property"}</span>}
             {(p.pms_integrations || []).length > 0 && <span className="rfps-tag" title="Pre-filled on their RFP">PMS: {p.pms_integrations.join(", ")}</span>}
             {p.exclude_note && <span className="rfps-tag warn">check market</span>}
             {!(p.rfp_to || []).length && !(p.business_lead && p.business_lead.email) && <span className="rfps-tag dimtag">no email</span>}
