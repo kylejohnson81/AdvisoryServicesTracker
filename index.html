@@ -1474,7 +1474,7 @@ const PHASE_DEFS = [
   { key: "rfp", label: "RFP Track", days: 30, optionKey: "rfp", color: "#78b83a", billing: "$10/unit one-time" },
   { key: "incumbentNegotiation", label: "Incumbent Negotiation Track", days: 30, optionKey: "incumbentNegotiation", color: "#D4537E", billing: "Included" },
   { key: "contractingLegal", label: "Contracting & Legal", days: 30, optionKey: "contractingLegal", color: "#534AB7", billing: "Included" },
-  { key: "programDesign", label: "Program Design & Contracting", days: 60, optionKey: "programDesign", color: "#e8962e", billing: "$10/unit one-time" },
+  { key: "programDesign", label: "Contract Support & Program Readiness", days: 60, optionKey: "programDesign", color: "#e8962e", billing: "$10/unit one-time" },
   { key: "deployment", label: "Deployment", days: 183, optionKey: "deployment", color: "#e5603f", billing: "$2/unit/mo (with Ongoing Mgmt)" },
   { key: "postDeploymentValidation", label: "Post-Deployment Validation", days: 30, optionKey: "postDeploymentValidation", color: "#3fb8c2", billing: "Included" },
   { key: "ongoing", label: "Ongoing Management", days: null, optionKey: "deployment", color: "#3fb8c2", billing: "$2/unit/mo (with Deployment)" }
@@ -1492,7 +1492,7 @@ const PHASE_DEFS = [
 // contracted for it. Deliberately excludes Due Diligence and Advisory:
 // those are foundational starting phases tied to real contract-
 // execution dates, not independently optional services a client
-// chooses or skips the way RFP, Program Design, or Deployment are.
+// chooses or skips the way RFP, Contract Support & Program Readiness, or Deployment are.
 const NOT_CONTRACTED_ELIGIBLE_KEYS = ["rfp", "incumbentNegotiation", "contractingLegal", "programDesign", "deployment", "postDeploymentValidation"];
 function isPhaseContracted(program, phaseKey) {
   const opts = contractedOptionsOf(program);
@@ -1500,7 +1500,7 @@ function isPhaseContracted(program, phaseKey) {
   // independently selected — they follow from whichever real decision
   // actually drives them, same derivation buildPhases already uses.
   // Contracting & Legal is the "Contract Support" half of the Contract
-  // Support & Program Design service, so it's engaged only with it.
+  // Support & Contract Support & Program Readiness service, so it's engaged only with it.
   if (phaseKey === "contractingLegal") return !!opts.programDesign;
   if (phaseKey === "postDeploymentValidation") return !!opts.deployment;
   return !!opts[phaseKey];
@@ -1530,8 +1530,8 @@ function serviceExecutedDate(program, optionKey) {
 const BILLING_MILESTONES = [
   { key: "ddRfpStart", label: "Due Diligence/RFP Start", services: ["dueDiligence", "rfp", "incumbentNegotiation"], auto: true },
   { key: "ddRfpComplete", label: "Due Diligence/RFP Complete", services: ["dueDiligence", "rfp", "incumbentNegotiation"] },
-  { key: "pdStart", label: "Program Design Start", services: ["programDesign"] },
-  { key: "pdComplete", label: "Program Design Complete", services: ["programDesign"] },
+  { key: "pdStart", label: "Contract Support & Program Readiness Start", services: ["programDesign"] },
+  { key: "pdComplete", label: "Contract Support & Program Readiness Complete", services: ["programDesign"] },
   { key: "deploymentStart", label: "Deployment Start", services: ["deployment"] },
 ];
 // Returns { contracted, done, date, by, auto } for one milestone.
@@ -1653,11 +1653,11 @@ const PHASE_NOTES = {
   advisory: "Intake moved here. The agreement runs drafting → business-term approval → client delivery → iterative redlines → execution, with a ball-in-court toggle. Ironclad data that already imports automatically is not re-entered.",
   dueDiligence: "Scope fills in from the contract import and the DD fee is invoiced automatically. Data gathering follows an email sequence that starts with a flagged template email. The phase ends with the client next-step dropdown.",
   planning: "Placeholder: Advisory Service Amendment is new. It sits before RFP and is one of the next-step options at the end of Due Diligence. Agreement and Execution mirror Initial Advisory Contracting; other to-dos still need to be defined.",
-  contractingLegal: "Second section under Program Design. Carries over the former ISP Contracting & Documentation tasks, including the Incumbent Negotiation Track tasks.",
+  contractingLegal: "Second section under Contract Support & Program Readiness. Carries over the former ISP Contracting & Documentation tasks, including the Incumbent Negotiation Track tasks.",
   ongoing: "Ongoing Services is really the post-deployment list. True to-dos still need to be set; these combine the existing Ongoing Management and Post-Deployment Validation items as a starting point.",
   postDeploymentValidation: "Part of Ongoing Services. True to-dos still need to be set.",
 };
-// Program Design and Deployment get a "By owner" view next to their own grouping.
+// Contract Support & Program Readiness and Deployment get a "By owner" view next to their own grouping.
 const OWNER_VIEW_PHASES = { programDesign: "By milestone", deployment: "By stage", contractingLegal: "By section" };
 
 const RPM_AWARENESS_TPL = { label: "Email template", to: "{{rpmEmail}}", subject: "Advisory Services Engagement – Property Team Awareness",
@@ -1821,11 +1821,11 @@ const INCUMBENT_ROWS = () => [
   TD(1, "ISP notified to include a notice to proceed agreement to proceed with ordering circuit and conducting site visit", AS),
 ];
 // Standalone Incumbent Negotiation Track (a contracted option). Its tasks
-// also appear as the first section of ISP Contracting under Program Design.
+// also appear as the first section of ISP Contracting under Contract Support & Program Readiness.
 function incumbentNegotiationTemplate(done) {
   return finishTemplate(INCUMBENT_ROWS(), done);
 }
-// ISP Contracting — section 2 of Program Design (stored as "contractingLegal").
+// ISP Contracting — section 2 of Contract Support & Program Readiness (stored as "contractingLegal").
 function contractingLegalTemplate(done) {
   return finishTemplate([
     ...INCUMBENT_ROWS().map((r) => ({ ...r, optional: r.lvl === 1 ? true : r.optional, guide: r.lvl === 0 ? "Only when the client negotiates with the incumbent instead of running an RFP; otherwise mark these N/A." : r.guide })),
@@ -1845,7 +1845,7 @@ function programDesignTemplate(done) {
   return finishTemplate([
     TD(0, "Kickoff & Alignment"),
     TD(1, "Review RFP results / selected vendor with client", AS, { panel: ["rfpProposals"] }),
-    TD(1, "Confirm program design scope and requirements", "ROVR", { panel: ["terms"] }),
+    TD(1, "Confirm program readiness scope and requirements", "ROVR", { panel: ["terms"] }),
     TD(1, "Formal kick-off call with regional operations and key stakeholders", AS, { toggleWith: "Regional Ops", rounds: 0, panel: ["contacts"], emailTemplates: [{ label: "Email template", subject: "Kickoff Call Scheduling — {{property}}", body: "Hi,\n\nWe would like to schedule the formal kickoff call for {{property}} with regional operations and key stakeholders.\n\nBest,\nGreystar Advisory Services" }] }),
     TD(0, "Strategy & Sign-off"),
     TD(1, "Communications strategy structured", AS),
@@ -2015,7 +2015,7 @@ function buildPhases(program) {
   const advCalcEnd = addDays(advisoryStart, dur("advisory"));
   // "Advisory Services selected in tracker" isn't independently toggled —
   // it's derived directly from whether the client has actually had at
-  // least one Contracted Option (RFP/Program Design/Deployment) selected.
+  // least one Contracted Option (RFP/Contract Support & Program Readiness/Deployment) selected.
   // That keeps the checklist and the options chips from ever drifting out
   // of sync with each other.
   //
@@ -2062,7 +2062,7 @@ function buildPhases(program) {
 
   // Each selectable service can be genuinely contracted separately from
   // the others — a client who starts with just RFP and later comes back
-  // for Program Design shows that as two real, independent contract
+  // for Contract Support & Program Readiness shows that as two real, independent contract
   // dates, not one shared date covering everything. A visible gap phase
   // marks the real wait when a service's own date is genuinely later
   // than where the sequential chain would otherwise place it. An
@@ -2100,7 +2100,7 @@ function buildPhases(program) {
         const includeDesign = !!executedOpts.programDesign;
         const includeLegal = includeDesign;
         if (!includeDesign) return;
-        const start = resolveServiceStart("programDesign", "Program Design", cursor);
+        const start = resolveServiceStart("programDesign", "Contract Support & Program Readiness", cursor);
         // Whichever side is genuinely contracted gets its normal, fresh-
         // start checklist; whichever isn't still gets a tile here too
         // (consolidated under this one phase, not a separate entry
@@ -2112,9 +2112,9 @@ function buildPhases(program) {
         const designActuallyDone = (designDataRaw.todos || []).length > 0 && designDataRaw.todos.every((t) => t.done);
         const legalData = { ...legalDataRaw, done: legalActuallyDone };
         const designData = { ...designDataRaw, done: designActuallyDone };
-        // Section 1: Program Design tasks; section 2: ISP Contracting.
+        // Section 1: Contract Support & Program Readiness tasks; section 2: ISP Contracting.
         const subPhases = [
-          { key: "programDesign", label: "Program Design", contracted: includeDesign, ...designData, todos: syncGroups(designData.todos || []) },
+          { key: "programDesign", label: "Program Readiness", contracted: includeDesign, ...designData, todos: syncGroups(designData.todos || []) },
           { key: "contractingLegal", label: "ISP Contracting", contracted: includeLegal, ...legalData, todos: syncGroups(legalData.todos || []) },
         ];
         // Only genuinely contracted sub-tiles gate progression — an
@@ -2132,7 +2132,7 @@ function buildPhases(program) {
         const end = actualEnd(combinedDone, combinedCompletedDate, calcEnd);
         const defaultDeadline = addDays(idealCursor, totalDuration);
         phases.push({
-          key: "programDesign", label: "Program Design & Contracting", color: def.color, billing: def.billing,
+          key: "programDesign", label: "Contract Support & Program Readiness", color: def.color, billing: def.billing,
           start, end, done: combinedDone, completedDate: combinedCompletedDate,
           // Flattened for anything that just needs to scan every to-do
           // in this phase generically (e.g. finding the next undone
@@ -2148,7 +2148,7 @@ function buildPhases(program) {
       if (!derivedOptions[def.optionKey]) return;
       let start = cursor;
       // A client can skip Greystar running RFP/Incumbent
-      // Negotiation/Program Design entirely — they did their own
+      // Negotiation/Contract Support & Program Readiness entirely — they did their own
       // procurement and just want deployment managed. In that case,
       // Advisory's calculated end date has no real bearing on when
       // Deployment should start — the ISP contract's actual execution
@@ -2317,7 +2317,7 @@ const CLIENTS = [];
 //    Contracting (Prospecting trigger to-do, or an Ironclad draft) → and,
 //    between contracted phases, Advisory Amendment.
 //  - Contracted Services, in order: Due Diligence, RFP (incl. Incumbent
-//    Negotiation), Program Design (incl. Contracting & Legal), Deployment
+//    Negotiation), Contract Support & Program Readiness (incl. Contracting & Legal), Deployment
 //    (incl. Post-Deployment Validation), Ongoing Services. Deployment and
 //    Ongoing are one contracted service, split by where the to-do work is.
 // Execution (Ironclad) drops the property into its first open contracted
@@ -2326,16 +2326,16 @@ const CLIENTS = [];
 // service's executed date.
 const PHASE_BUCKETS = [
   { key: "advisoryContracting", label: "Prospecting & Advisory Contracting", stages: ["Prospecting", "Initial Advisory Contracting", "Advisory Amendment"] },
-  { key: "contractedServices", label: "Contracted Services", stages: ["Due Diligence", "RFP", "Program Design", "Deployment", "Ongoing Services"] },
+  { key: "contractedServices", label: "Contracted Services", stages: ["Due Diligence", "RFP", "Contract Support & Program Readiness", "Deployment", "Ongoing Services"] },
 ];
 const STAGE_COLORS = {
   // Phase accents from the Phase Tracker Design System.
   "Prospecting": "#b3b8c4", "Initial Advisory Contracting": "#a98df2", "Advisory Amendment": "#d58ad2",
-  "Due Diligence": "#4f8fe0", "RFP": "#78b83a", "Program Design": "#e8962e", "Deployment": "#e5603f", "Ongoing Services": "#3fb8c2",
+  "Due Diligence": "#4f8fe0", "RFP": "#78b83a", "Contract Support & Program Readiness": "#e8962e", "Deployment": "#e5603f", "Ongoing Services": "#3fb8c2",
 };
 const STAGE_BY_PHASE_KEY = {
   dueDiligence: "Due Diligence", rfp: "RFP", incumbentNegotiation: "RFP",
-  programDesign: "Program Design", contractingLegal: "Program Design",
+  programDesign: "Contract Support & Program Readiness", contractingLegal: "Contract Support & Program Readiness",
   deployment: "Deployment", postDeploymentValidation: "Deployment", ongoing: "Ongoing Services",
 };
 function phaseBucketOf(stage) { const b = PHASE_BUCKETS.find((x) => x.stages.includes(stage)); return b ? b.label : ""; }
@@ -2359,7 +2359,7 @@ const PHASE_GROUP_ORDER = PHASE_BUCKETS.flatMap((b) => b.stages);
 // The detailed phase order inside a property's timeline (checklist labels).
 const DETAIL_PHASE_ORDER = [
   "Prospecting", "Initial Advisory Contracting", "Due Diligence", "Advisory Amendment",
-  "Additional Services", "RFP Track", "Incumbent Negotiation Track", "Program Design & Contracting",
+  "Additional Services", "RFP Track", "Incumbent Negotiation Track", "Contract Support & Program Readiness",
   "Deployment", "Post-Deployment Validation", "Ongoing Management"
 ];
 
@@ -2776,7 +2776,7 @@ function BillingStatusSelect({ value, onChange }) {
 const BILLING_PHASE_META = {
   dueDiligence: { label: "Due Diligence", key: "dueDiligence" },
   rfp: { label: "RFP Track", key: "rfp" },
-  programDesign: { label: "Program Design & Contracting", key: "programDesign" },
+  programDesign: { label: "Contract Support & Program Readiness", key: "programDesign" },
 };
 
 /* ---------------------------------------------------------
@@ -2793,7 +2793,7 @@ const RT_DEFAULT_SETTINGS = { rovrRate: 0.6, rovrBucket: "RFP Services", gateRov
 const RT_CRITICAL_HEADERS = { A: "engagement id", G: "service bucket", I: "status", P: "invoice amount", T: "estimated ap cost", V: "invoice date", W: "paid date" };
 const RT_TABS = [
   { key: "rfp", bucket: "rfp services", label: "RFP Track" },
-  { key: "pd", bucket: "program design / contract oversight", label: "Program Design & Contracting" },
+  { key: "pd", bucket: "program design / contract oversight", label: "Contract Support & Program Readiness" },
   { key: "dep", bucket: "deployment & ongoing management", label: "Deployment & Ongoing" },
 ];
 const RT_STATUS_LABEL = { "Paid": "Paid", "Past due": "Overdue", "Current": "Invoiced", "Not invoiced": "Pending" };
@@ -3050,7 +3050,7 @@ function rtSplitByContract(evaluated, properties) {
 
 // Pending = what Advisory Contracts says is still to bill: for each executed (not Closed) property,
 // each contracted one-time fee (the same fees as One-time fees on Overview: DD/RFP in the RFP
-// Services bucket, Program Design in its own) less what the Revenue Tracker has invoiced for that
+// Services bucket, Contract Support & Program Readiness in its own) less what the Revenue Tracker has invoiced for that
 // bucket (paid or not). Returned as one synthetic line per property and bucket, so every billing
 // total adds up: contract total = paid + invoiced + overdue + pending.
 // Deployment is billed monthly from go-live, so it isn't part of Pending.
@@ -3129,7 +3129,7 @@ function RtExcludedPanel({ excluded, onOpenProperty }) {
 // Service bucket -> the Advisory Contracts service(s) it bills for.
 const RT_BUCKET_SERVICE = {
   "rfp services": { keys: ["rfp", "incumbentNegotiation", "dueDiligence"], feeKey: "rfp", label: "RFP" },
-  "program design / contract oversight": { keys: ["programDesign"], feeKey: "programDesign", label: "Program Design" },
+  "program design / contract oversight": { keys: ["programDesign"], feeKey: "programDesign", label: "Contract Support & Program Readiness" },
   "deployment & ongoing management": { keys: ["deployment"], feeKey: null, label: "Deployment" },
 };
 const RT_CHECK_META = {
@@ -4355,7 +4355,7 @@ function DashboardView({ properties, allProperties, onNavigate, onOpenProperty, 
   }, [properties]);
 
   // Billing summary + the Greystar/ROVR owed split — one-time payments
-  // only (DD/RFP/Program Design halves), matching the same convention
+  // only (DD/RFP/Contract Support & Program Readiness halves), matching the same convention
   // paymentsDueByProperty below already uses: Deployment is a
   // recurring monthly charge, not a discrete due/pending payment, so
   // it's excluded here too. Pending/Invoiced/Overdue on a
@@ -4667,7 +4667,7 @@ function DashboardView({ properties, allProperties, onNavigate, onOpenProperty, 
         <div className="card" style={{ marginTop: 14 }}>
           <h3>Total Contract Value - Life-to-Date</h3>
           <div className="owed-top">
-            <div className="kpi"><div className="v">{money(billingSummary.oneTimeTotal)}</div><div className="k">One-time fees (DD/RFP/Program Design)</div></div>
+            <div className="kpi"><div className="v">{money(billingSummary.oneTimeTotal)}</div><div className="k">One-time fees (DD/RFP/Contract Support & Program Readiness)</div></div>
             <div className="kpi"><div className="v">{money(billingSummary.projectedDeploymentValue)}</div><div className="k">Deployment, projected {billingSummary.assumedContractMonths} mo</div></div>
           </div>
           <div style={{ marginTop: 4 }}><b style={{ fontSize: 18, fontFamily: "var(--mono)" }}>{money(billingSummary.totalContractValue)}</b></div>
@@ -5558,7 +5558,7 @@ function ProgramModal({ property, onClose, onOpenPhase, onSetManualStatus, onSet
                 const legalTodos = legalStored ? legalStored.todos : defaultTodosFor("contractingLegal", true);
                 const designTodos = designStored ? designStored.todos : defaultTodosFor("programDesign", true);
                 rows.unshift({
-                  key: "programDesign", label: "Program Design & Contracting",
+                  key: "programDesign", label: "Contract Support & Program Readiness",
                   color: PHASE_DEFS.find((d) => d.key === "programDesign").color,
                   doneCount: leafCount(legalTodos).done + leafCount(designTodos).done,
                   total: leafCount(legalTodos).total + leafCount(designTodos).total,
@@ -5615,7 +5615,7 @@ function ProgramModal({ property, onClose, onOpenPhase, onSetManualStatus, onSet
 
         <div className="field-label" style={{ marginBottom: 6 }}>Contracted services</div>
         <div className="contract-dates-list" style={{ marginBottom: 18 }}>
-          {[["dueDiligence", "Due Diligence", "dueDiligence"], ["rfp", "RFP", "rfp"], ["programDesign", "Program Design", "programDesign"], ["deployment", "Deployment", "deployment"]].map(([optionKey, label, phaseKey]) => {
+          {[["dueDiligence", "Due Diligence", "dueDiligence"], ["rfp", "RFP", "rfp"], ["programDesign", "Contract Support & Program Readiness", "programDesign"], ["deployment", "Deployment", "deployment"]].map(([optionKey, label, phaseKey]) => {
             // The contract execution date for this specific service (its own
             // date when added by amendment, else the advisory contract's
             // execution date) — never a projected phase start.
@@ -7523,7 +7523,7 @@ function ChecklistDataPanel({ panelKey, property, todos, ispList, rfpProposals, 
     case "terms": {
       const opts = program.selectedOptions || {};
       const fees = program.confirmedFees || {};
-      const svc = [["dueDiligence", "Due Diligence"], ["rfp", "RFP"], ["incumbentNegotiation", "Incumbent Negotiation"], ["programDesign", "Program Design"], ["deployment", "Deployment + Ongoing"]];
+      const svc = [["dueDiligence", "Due Diligence"], ["rfp", "RFP"], ["incumbentNegotiation", "Incumbent Negotiation"], ["programDesign", "Contract Support & Program Readiness"], ["deployment", "Deployment + Ongoing"]];
       return (
         <div>
           {svc.map(([k, label]) => {
@@ -7767,7 +7767,7 @@ function TodoTemplateLink({ tpl, property }) {
 
 // One checklist, drawn to the Phase Tracker Design System: dark panel,
 // hairline rows, three nesting levels, owner line with the ⇄ handoff,
-// flag / tag / upload / template chips. Program Design, ISP Contracting
+// flag / tag / upload / template chips. Contract Support & Program Readiness, ISP Contracting
 // and Deployment also offer a "By owner" view of the same to-dos.
 function TodoListPanel({ todos, subKey, milestoneKey, property, onToggleTodo, onAddTodo, onReassignTodo, onSetToggleWith, onSwapToggle, onUndoSwap, onUpdateTodoNotes, onSkipTodo, guidance, focusIdx, onFocusTodo, onSetNextStep, label }) {
   const [newTodo, setNewTodo] = useState("");
@@ -7933,7 +7933,7 @@ function PhaseModal({ property, phaseKey, onClose, onToggleTodo, onAddTodo, onTo
   let phase = phases.find((p) => p.key === phaseKey);
   let notContracted = false;
   if (!phase && phaseKey === "programDesign") {
-    // Neither Contracting & Legal nor Program Design is contracted at
+    // Neither Contracting & Legal nor Contract Support & Program Readiness is contracted at
     // all — build the same combined, two-tile view used when either
     // genuinely is, with both tiles pre-checked and tagged here instead.
     const legalStored = property.program.phaseData.contractingLegal;
@@ -7941,10 +7941,10 @@ function PhaseModal({ property, phaseKey, onClose, onToggleTodo, onAddTodo, onTo
     const legalTodos = legalStored ? legalStored.todos : defaultTodosFor("contractingLegal", true);
     const designTodos = designStored ? designStored.todos : defaultTodosFor("programDesign", true);
     phase = {
-      key: "programDesign", label: "Program Design & Contracting",
+      key: "programDesign", label: "Contract Support & Program Readiness",
       color: PHASE_DEFS.find((d) => d.key === "programDesign").color,
       subPhases: [
-        { key: "programDesign", label: "Program Design", contracted: false, todos: syncGroups(designTodos), done: designTodos.length > 0 && designTodos.every((t) => t.done) },
+        { key: "programDesign", label: "Program Readiness", contracted: false, todos: syncGroups(designTodos), done: designTodos.length > 0 && designTodos.every((t) => t.done) },
         { key: "contractingLegal", label: "ISP Contracting", contracted: false, todos: syncGroups(legalTodos), done: legalTodos.length > 0 && legalTodos.every((t) => t.done) },
       ],
     };
@@ -8052,10 +8052,10 @@ function PhaseModal({ property, phaseKey, onClose, onToggleTodo, onAddTodo, onTo
           const lists = phase.subPhases ? (
             phase.subPhases.map((sp, n) => (
               <div key={sp.key} className={n > 0 ? "ds-subph" : ""}>
-                <div className="ds-eyebrow">SECTION {n + 1} OF {phase.subPhases.length} · {sp.key === "programDesign" ? "PROGRAM DESIGN TASKS" : "PROGRAM DESIGN"}</div>
+                <div className="ds-eyebrow">SECTION {n + 1} OF {phase.subPhases.length} · {sp.key === "programDesign" ? "PROGRAM READINESS TASKS" : "CONTRACT SUPPORT & PROGRAM READINESS"}</div>
                 {n > 0 && <div className="ds-subtitle">{sp.label}{sp.contracted === false && <span className="tag-not-contracted" style={{ marginLeft: 8 }}>Not Contracted</span>}</div>}
                 {n > 0 && guidance && PHASE_NOTES[sp.key] && <div className="ds-pnote">{PHASE_NOTES[sp.key]}</div>}
-                <TodoListPanel {...common} todos={sp.todos} subKey={sp.key} milestoneKey={sp.key} label={sp.key === "programDesign" ? "PROGRAM DESIGN TASKS" : "ISP CONTRACTING"}
+                <TodoListPanel {...common} todos={sp.todos} subKey={sp.key} milestoneKey={sp.key} label={sp.key === "programDesign" ? "PROGRAM READINESS TASKS" : "ISP CONTRACTING"}
                   focusIdx={focus && focus.subKey === sp.key ? focus.idx : null} onFocusTodo={(i) => setFocus({ subKey: sp.key, idx: i })} />
               </div>
             ))
@@ -8109,7 +8109,7 @@ const DURATION_FIELDS = [
   { key: "rfp", label: "RFP Track" },
   { key: "incumbentNegotiation", label: "Incumbent Negotiation Track" },
   { key: "contractingLegal", label: "Contracting & Legal" },
-  { key: "programDesign", label: "Program Design & Contracting" },
+  { key: "programDesign", label: "Contract Support & Program Readiness" },
   { key: "deployment", label: "Deployment" },
   { key: "postDeploymentValidation", label: "Post-Deployment Validation" },
 ];
@@ -8739,7 +8739,7 @@ function parseIroncladAllStatusSheet(workbook) {
 
     // Real, confirmed fee amounts straight from the contract — Vert
     // proved these can genuinely differ from our calculation (a
-    // restructured Program Design rate, RFP skipped entirely), so a
+    // restructured Contract Support & Program Readiness rate, RFP skipped entirely), so a
     // real value here takes priority over the calculation whenever
     // it's actually present. Confirmed against real data these come
     // through as dollar-sign-prefixed strings (e.g. "$4155"), not
@@ -9123,7 +9123,7 @@ function computeAdvisoryBilling(property) {
   // calculation exactly — concluded the rate was fully standardized,
   // no exceptions. Reintroduced after Vert proved that conclusion
   // wrong: its actual signed contract charges the new-construction
-  // Program Design rate ($15/unit) despite not being flagged as new
+  // Contract Support & Program Readiness rate ($15/unit) despite not being flagged as new
   // construction, with RFP never selected at all — a genuinely
   // restructured fee arrangement, confirmed directly against the real
   // contract document. The formula is a reasonable default, not a hard
@@ -9154,7 +9154,7 @@ function computeAdvisoryBilling(property) {
   const overrides = property.program.manualPaymentOverrides || {};
   // ROVR's own commission — a percentage of what's actually billed to
   // the client, only ever owed once that specific line is genuinely
-  // Complete. Retrofit carves out Program Design (ROVR earns nothing on
+  // Complete. Retrofit carves out Contract Support & Program Readiness (ROVR earns nothing on
   // it); New Construction pays the same 60% across every contracted
   // phase instead.
   const rovrPercentFor = (phaseKey) => rovrPercentForProjectType(projectType, phaseKey);
@@ -9249,7 +9249,7 @@ function computeAdvisoryBilling(property) {
     },
   };
 
-  // Program Design's first half depends specifically on RFP — never DD,
+  // Contract Support & Program Readiness's first half depends specifically on RFP — never DD,
   // even when DD is selected and RFP isn't. Contract executed directly
   // whenever RFP/Incumbent Negotiation isn't selected.
   const pdFirstHalf = rfpOrIncumbentSelected ? triggerFromPhase("RFP Phase Complete", rfpTrackPhase) : contractExecutedTrigger;
@@ -9257,7 +9257,7 @@ function computeAdvisoryBilling(property) {
     total: pdFee, feeConfirmed: pdFeeConfirmed,
     firstHalf: { key: "pd-1", amount: pdHalf, trigger: pdFirstHalf.trigger, triggerExists: pdFirstHalf.triggerExists, dueDate: pdFirstHalf.dueDate, ...halfFields("programDesign", "pd-1", pdFirstHalf.done, pdHalf) },
     secondHalf: {
-      key: "pd-2", amount: pdHalf, trigger: "Program Design Phase Complete",
+      key: "pd-2", amount: pdHalf, trigger: "Contract Support & Program Readiness Phase Complete",
       triggerExists: !!pdSubPhase, dueDate: pdSubPhase && pdSubPhase.done ? pdCombinedPhase.completedDate : null, ...halfFields("programDesign", "pd-2", pdSubPhase ? pdSubPhase.done : false, pdHalf),
     },
   };
@@ -9324,7 +9324,7 @@ function computeAdvisoryBilling(property) {
   return { dueDiligence, rfp, programDesign, deployment };
 }
 
-// Total Contract Value — one-time fees (DD/RFP/Program Design) plus
+// Total Contract Value — one-time fees (DD/RFP/Contract Support & Program Readiness) plus
 // Deployment's ongoing revenue, projected at an assumed average
 // contract length. Deployment counts whenever selected, whether or
 // not it's actually gone live yet, since this reflects the full
@@ -9633,7 +9633,7 @@ function clFindTodo(row, property) {
 
 const AC_SERVICES = [
   ["dueDiligence", "Due Diligence", "DD"], ["rfp", "RFP", "RFP"], ["incumbentNegotiation", "Incumbent Negotiation", "Incumbent"],
-  ["programDesign", "Program Design", "Design"], ["deployment", "Deployment", "Deploy"],
+  ["programDesign", "Contract Support & Program Readiness", "Readiness"], ["deployment", "Deployment", "Deploy"],
 ];
 
 // One-time fees contracted, using the same calculation as Billing
@@ -9702,7 +9702,7 @@ const ieTrackerByName = (properties) => {
 function ieBuildContractsPreview(result, properties) {
   const byId = {}; properties.forEach((p) => { byId[p.id] = p; });
   const changes = [];
-  const SVC = { dueDiligence: "Due Diligence", rfp: "RFP", incumbentNegotiation: "Incumbent Negotiation", programDesign: "Program Design", deployment: "Deployment" };
+  const SVC = { dueDiligence: "Due Diligence", rfp: "RFP", incumbentNegotiation: "Incumbent Negotiation", programDesign: "Contract Support & Program Readiness", deployment: "Deployment" };
   result.updates.forEach((u) => {
     const p = byId[u.id]; if (!p) return;
     const prog = p.program; const fields = [];
@@ -10076,7 +10076,7 @@ function ImportExportModal({ section: initialSection = "import", onClose, proper
         )}
         {!mode && section === "export" && (
           <div style={{ marginTop: 8 }}>
-            {card("Billing Milestones", "Every contracted billing segment (Due Diligence/RFP Start and Complete, Program Design Start and Complete, Deployment Start) in Revenue Tracker layout, flagged for payment from the property record checkboxes and checked against the Revenue Tracker. The first tab lists what's ready to bill.",
+            {card("Billing Milestones", "Every contracted billing segment (Due Diligence/RFP Start and Complete, Contract Support & Program Readiness Start and Complete, Deployment Start) in Revenue Tracker layout, flagged for payment from the property record checkboxes and checked against the Revenue Tracker. The first tab lists what's ready to bill.",
               <button className="btn-primary" onClick={() => { try { const r = exportBillingMilestones(properties, billingImport); setExportNote(`Downloaded: ${r.ready} ready to bill${r.check ? `, ${r.check} to check (billed before the milestone was checked)` : ""}, ${r.total} milestones in all.`); } catch (x) { setExportNote(`Export failed: ${x.message || x}`); } }}>Download</button>)}
             {card("RFP Details", "Every property's provider proposals as an Excel file: one row per provider with its terms, plus every itemized term. A single property's side-by-side export is in its RFP Details.",
               <button className="btn-primary" onClick={async () => {
@@ -10410,7 +10410,7 @@ function AdvisoryContractsView({ properties, onOpenProperty, supabaseClient, bil
             </tbody>
           </table>
         </div>
-        <p className="foot">One-time fees cover Due Diligence, RFP / Incumbent Negotiation and Program Design, calculated the same way as Billing (confirmed Ironclad fees first, otherwise the standard rate). Deployment's monthly fee isn't included.</p>
+        <p className="foot">One-time fees cover Due Diligence, RFP / Incumbent Negotiation and Contract Support & Program Readiness, calculated the same way as Billing (confirmed Ironclad fees first, otherwise the standard rate). Deployment's monthly fee isn't included.</p>
       </div>
     </div>
   );
@@ -15051,8 +15051,8 @@ function App() {
         "RFP Selected": opts.rfp ? "Yes" : "No",
         "RFP Fee": feeCell(opts.rfp, billing.rfp),
         "Incumbent Negotiation Selected": opts.incumbentNegotiation ? "Yes" : "No",
-        "Program Design Selected": opts.programDesign ? "Yes" : "No",
-        "Program Design Fee": feeCell(opts.programDesign, billing.programDesign),
+        "Contract Support & Program Readiness Selected": opts.programDesign ? "Yes" : "No",
+        "Contract Support & Program Readiness Fee": feeCell(opts.programDesign, billing.programDesign),
         "Deployment Selected": opts.deployment ? "Yes" : "No",
         "Deployment Monthly Rate": opts.deployment && billing.deployment.started ? `${money(billing.deployment.monthlyTotal)}/mo` : "",
         "Property Notes": prog.notes || "",
@@ -15077,7 +15077,7 @@ function App() {
     visible.forEach((p) => {
       const phases = buildPhases(p.program);
       // Only the phase actually being worked on right now — otherwise a
-      // property in RFP still surfaces every to-do from Program Design
+      // property in RFP still surfaces every to-do from Contract Support & Program Readiness
       // and Deployment too, since those phases are pre-populated with
       // full checklists the moment they're selected, long before they're
       // actually reached. That's clutter, not a real action item.
@@ -15144,7 +15144,7 @@ function App() {
   // Toggling these specific to-dos is what actually starts the clock —
   // Due Diligence's and Advisory's "Advisory Services contract executed"
   // set ddContractExecuted / advisoryContractExecuted respectively (same
-  // text, but phaseKey disambiguates which one), and Program Design's
+  // text, but phaseKey disambiguates which one), and Contract Support & Program Readiness's
   // "ISP contract executed" sets ispContractExecuted.
   // These five have a real, finite default duration and chain into the
   // next phase — Ongoing Management deliberately isn't included here,
