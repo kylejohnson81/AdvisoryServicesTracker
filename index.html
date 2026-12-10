@@ -617,6 +617,15 @@
         .rfps-send { border-top: 1px solid rgba(255,255,255,.08); padding: 4px 0; }
         .rfps-send-head { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; }
         .rfps-record > summary { list-style: revert; }
+        .rfps-upl { border: 1px dashed rgba(140,200,255,.35); border-radius: 6px; padding: 6px 8px; margin: 6px 0; }
+        .rfpm-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 4px 16px; }
+        .rfpm-legis { border: 1px solid rgba(255,217,138,.25); border-radius: 6px; padding: 6px 8px; margin-top: 8px; font-size: 12px; }
+        .rfpm-flag { padding: 3px 0 3px 8px; border-left: 2px solid rgba(255,255,255,.15); margin-top: 4px; }
+        .rfpm-flag.hi { border-left-color: #ffb86b; } .rfpm-flag.watch { opacity: .75; }
+        .rfpm-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; }
+        .rfpm-chart > div:last-child { background: #fff; border-radius: 6px; padding: 6px; max-width: 860px; }
+        .rfpm-bar { height: 8px; background: rgba(255,255,255,.06); border-radius: 4px; overflow: hidden; }
+        .rfpm-bar > span { display: block; height: 100%; border-radius: 4px; }
         .cl2-link { background: none; border: 0; padding: 0; color: #8cc8ff; cursor: pointer; font: inherit; font-size: 12px; white-space: nowrap; text-decoration: underline; }
         .cl2-check { display: flex; align-items: center; gap: 8px; font-size: 12.5px; padding: 3px 0; cursor: pointer; }
         .cl2-details { border-top: 1px solid rgba(255,255,255,.08); padding: 4px 0; }
@@ -6133,6 +6142,7 @@ function rfpxCellXml(ref, style, value) {
   const s = style ? ` s="${style}"` : "";
   if (value == null || value === "") return `<c r="${ref}"${s}/>`;
   if (typeof value === "object" && value.date) return `<c r="${ref}"${s}><v>${rfpxSerial(value.date)}</v></c>`;
+  if (typeof value === "boolean") return `<c r="${ref}"${s} t="b"><v>${value ? 1 : 0}</v></c>`;
   if (typeof value === "number" && isFinite(value)) return `<c r="${ref}"${s}><v>${value}</v></c>`;
   return `<c r="${ref}"${s} t="inlineStr"><is><t xml:space="preserve">${rfpxEsc(value)}</t></is></c>`;
 }
@@ -6184,7 +6194,8 @@ function rfpxSetCells(xml, cells) {
   return xml.slice(0, open) + body + xml.slice(close);
 }
 // fills: { "Sheet name": { "A1": value } }
-async function rfpxFill(JSZipLib, templateBytes, fills) {
+// renames: { "Old tab": "New tab" } applied after the fills; formulas pointing at the old names follow.
+async function rfpxFill(JSZipLib, templateBytes, fills, renames) {
   const zip = await JSZipLib.loadAsync(templateBytes);
   const paths = await rfpxSheetPaths(zip);
   for (const [sheet, cells] of Object.entries(fills)) {
@@ -6192,6 +6203,28 @@ async function rfpxFill(JSZipLib, templateBytes, fills) {
     if (!p || !zip.file(p)) throw new Error(`Template has no "${sheet}" tab`);
     const xml = await zip.file(p).async("string");
     zip.file(p, rfpxSetCells(xml, cells));
+  }
+  const ren = Object.entries(renames || {}).filter(([a, b]) => a && b && a !== b).sort((x, y) => y[0].length - x[0].length);
+  if (ren.length) {
+    const reEsc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const fix = (f) => ren.reduce((acc, [a, b]) => acc.replace(new RegExp(`'${reEsc(a.replace(/'/g, "''"))}'!`, "g"), `'${b.replace(/'/g, "''")}'!`).replace(new RegExp(`(^|[^A-Za-z0-9_'.])${reEsc(a)}!`, "g"), `$1'${b.replace(/'/g, "''")}'!`), f);
+    for (const p of Object.values(paths)) {
+      if (!zip.file(p)) continue;
+      const xml = await zip.file(p).async("string");
+      zip.file(p, xml.replace(/(<f\b[^>]*?(?<!\/)>)([^<]*)(<\/f>)/g, (m, a, f, b) => a + rfpxEsc(fix(rfpxUnesc(f))) + b));
+    }
+    let wbx = await zip.file("xl/workbook.xml").async("string");
+    for (const [a, b] of ren) wbx = wbx.replace(new RegExp(`(<sheet\\b[^>]*\\bname=")${reEsc(rfpxEsc(a))}(")`), `$1${rfpxEsc(b.slice(0, 31))}$2`);
+    wbx = wbx.replace(/(<definedName\b[^>]*?(?<!\/)>)([^<]*)(<\/definedName>)/g, (m, a, f, b) => a + rfpxEsc(fix(rfpxUnesc(f))) + b);
+    zip.file("xl/workbook.xml", wbx);
+    const app = zip.file("docProps/app.xml");
+    if (app) { let ax = await app.async("string"); for (const [a, b] of ren) ax = ax.split(`>${rfpxEsc(a)}<`).join(`>${rfpxEsc(b.slice(0, 31))}<`); zip.file("docProps/app.xml", ax); }
+  }
+  // drop cached results of formulas so every app (Excel, Numbers, previews) shows freshly calculated values
+  for (const p of Object.values(paths)) {
+    if (!zip.file(p)) continue;
+    const xml = await zip.file(p).async("string");
+    zip.file(p, xml.replace(/(<c\b[^>]*?)(\st="(?:str|n|b|e)")?([^>]*>)(<f\b[^>]*?(?:\/>|>[\s\S]*?<\/f>))<v>[\s\S]*?<\/v>/g, "$1$3$4"));
   }
   // recalculate formulas when the provider opens it
   let wb = await zip.file("xl/workbook.xml").async("string");
@@ -6326,6 +6359,792 @@ function rfpxIcs(events, uidBase) {
 function rfpxAddDays(iso, n) { const d = new Date(String(iso).slice(0, 10) + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
 function rfpxMDY(iso) { const [y, m, d] = String(iso).slice(0, 10).split("-"); return `${m}${d}${y}`; }
 function rfpxSafeName(s) { return String(s || "").replace(/[^A-Za-z0-9 ._-]+/g, " ").replace(/\s+/g, " ").trim(); }
+// ---- Reading provider responses (RFP Response tab, cell by cell) and the RFP model ----
+function rfpxUnesc(s) { return String(s).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#(\d+);/g, (m, n) => String.fromCharCode(+n)).replace(/&amp;/g, "&"); }
+function rfpxTextOf(xml) { return [...String(xml).matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map((m) => rfpxUnesc(m[1])).join(""); }
+// { sheetName: { "A1": value } } from cached values (formulas give their last calculated value)
+async function rfpxReadSheets(JSZipLib, bytes) {
+  const zip = await JSZipLib.loadAsync(bytes);
+  const paths = await rfpxSheetPaths(zip);
+  const sstFile = zip.file("xl/sharedStrings.xml");
+  const sst = sstFile ? [...(await sstFile.async("string")).matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/g)].map((m) => rfpxTextOf(m[1])) : [];
+  const out = {};
+  for (const [name, p] of Object.entries(paths)) {
+    if (!zip.file(p)) continue;
+    const xml = await zip.file(p).async("string"), cells = {};
+    for (const m of xml.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+      const attrs = m[1], inner = m[2] || "", ref = (/\br="([A-Z]+\d+)"/.exec(attrs) || [])[1];
+      if (!ref) continue;
+      const t = (/\bt="([^"]+)"/.exec(attrs) || [])[1], v = (/<v>([\s\S]*?)<\/v>/.exec(inner) || [])[1];
+      let val = null;
+      if (t === "s") val = v != null ? sst[+v] : null;
+      else if (t === "inlineStr") val = rfpxTextOf(inner);
+      else if (t === "str" || t === "e") val = v != null ? rfpxUnesc(v) : null;
+      else if (t === "b") val = v === "1";
+      else if (v != null) val = Number(v);
+      if (val !== null && val !== "") cells[ref] = val;
+    }
+    out[name] = cells;
+  }
+  return out;
+}
+function rfpxColLetters(n) { let s = ""; while (n) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; }
+function rfpxNum(v) {
+  if (typeof v === "number" && isFinite(v)) return v;
+  if (typeof v === "string") { const t = v.replace(/[$,\s]/g, ""); if (/^-?\d+(\.\d+)?%?$/.test(t)) return t.endsWith("%") ? Number(t.slice(0, -1)) / 100 : Number(t); }
+  return null;
+}
+const RFPX_RESP_COLS = [
+  ["property", /^property name/i], ["units", /^units/i], ["beds", /^beds/i], ["pms", /pms/i], ["cabling", /network cabling/i],
+  ["switch_model", /switch/i], ["unit_ap_model", /unit aps?/i], ["common_ap_model", /common area aps?/i], ["exterior_ap_model", /exterior aps?/i],
+  ["ap_wifi", /ap ghz|wi-?fi (standard|generation)/i], ["wired_speed", /wired speed/i], ["wifi_speed", /wi-?fi speed/i],
+  ["capex_labor", /labor/i], ["capex_lv", /\blv\b|conduit|cabling cost/i], ["capex_equipment", /^equipment cost|equipment \(cost|cost of equipment/i], ["capex_total", /total capex/i],
+  ["circuit", /circuit cost/i], ["support", /support fee/i], ["opex_total", /total opex/i], ["backup", /backup/i],
+  ["escalator", /annual rate increase|escalat/i], ["term", /contract term/i],
+  ["fin5", /^5 ?yr|5[- ]year/i], ["fin7", /^7 ?yr|7[- ]year/i], ["fin10", /^10 ?yr|10[- ]year/i],
+  ["design", /network design/i], ["bom", /^bom$/i],
+];
+// Reads a returned RFP workbook. propertyName picks the row when there are several.
+function rfpxParseResponse(sheets, propertyName) {
+  const name = Object.keys(sheets).find((n) => /rfp response/i.test(n)) || Object.keys(sheets).find((n) => Object.values(sheets[n]).some((v) => /RFP RESPONSE/i.test(String(v))));
+  if (!name) return null;
+  const c = sheets[name];
+  const at = (col, row) => c[`${col}${row}`];
+  // header row: has "Property Name" and a pricing or AP column
+  let hdr = null;
+  for (let r = 1; r <= 15 && !hdr; r++) {
+    const vals = Object.entries(c).filter(([k]) => +k.replace(/[A-Z]+/, "") === r).map(([, v]) => String(v));
+    if (vals.some((v) => /^property name/i.test(v)) && vals.some((v) => /circuit cost|unit aps?|capex/i.test(v))) hdr = r;
+  }
+  if (!hdr) return null;
+  const cols = {}, qty = {};
+  let lastModel = null;
+  for (let n = 1; n <= 60; n++) {
+    const L = rfpxColLetters(n), h = String(at(L, hdr) || "").replace(/\*/g, "").trim(), group = String(at(L, hdr - 1) || "");
+    if (!h) { if (/ramp/i.test(group)) cols.ramp = L; continue; }
+    if (/^qty$/i.test(h)) { if (lastModel) qty[lastModel] = L; continue; }
+    const hit = RFPX_RESP_COLS.find(([k, re]) => !cols[k] && re.test(h) && !(k === "capex_lv" && /total|equipment/i.test(h)) && !(k === "switch_model" && /qty/i.test(h)));
+    if (hit) { cols[hit[0]] = L; lastModel = /_model$/.test(hit[0]) ? hit[0] : null; } else lastModel = null;
+  }
+  // data rows: below the header until a totals row or a blank property
+  const rows = [];
+  for (let r = hdr + 1; r <= hdr + 40; r++) {
+    const pv = cols.property ? at(cols.property, r) : null;
+    if (Object.entries(c).some(([k, v]) => +k.replace(/[A-Z]+/, "") === r && /portfolio totals|^legend$/i.test(String(v)))) break;
+    if (pv == null || pv === "") { if (rows.length) break; continue; }
+    rows.push(r);
+  }
+  const tok = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter((w) => w.length > 1);
+  let row = rows[0];
+  if (rows.length > 1 && propertyName) {
+    const want = tok(propertyName);
+    const best = rows.map((r) => ({ r, k: tok(at(cols.property, r)).filter((w) => want.includes(w)).length })).sort((a, b) => b.k - a.k)[0];
+    if (best && best.k) row = best.r;
+  }
+  if (!row) return { sheet: name, empty: true };
+  const g = (k) => (cols[k] ? at(cols[k], row) : null);
+  const gn = (k) => rfpxNum(g(k));
+  const txt = (k) => { const v = g(k); return v == null ? null : String(v).trim() || null; };
+  const equipment = [["switch_model", "Switches"], ["unit_ap_model", "Unit APs"], ["common_ap_model", "Common area APs"], ["exterior_ap_model", "Exterior APs"]]
+    .map(([k, role]) => ({ role, model: txt(k), qty: qty[k] ? rfpxNum(at(qty[k], row)) : null })).filter((e) => e.model || e.qty);
+  const f = {
+    pms_integration: txt("pms"), network_cabling: txt("cabling"), equipment: equipment.length ? equipment : null, ap_wifi_standard: txt("ap_wifi"),
+    wired_speed: txt("wired_speed"), wifi_speed: txt("wifi_speed"),
+    capex_lv_conduit: gn("capex_lv"), capex_labor: gn("capex_labor"), capex_equipment: gn("capex_equipment"),
+    circuit_cost_per_unit: gn("circuit"), support_fee_per_unit: gn("support"), backup_circuit_per_unit: gn("backup"),
+    financed_5yr_per_unit: gn("fin5"), financed_7yr_per_unit: gn("fin7"), financed_10yr_per_unit: gn("fin10"),
+    ramp_up: txt("ramp"), network_design: txt("design"), term_text: txt("term"),
+  };
+  const parts = [f.capex_lv_conduit, f.capex_labor, f.capex_equipment].filter((x) => x != null);
+  f.capex_total = gn("capex_total") != null ? gn("capex_total") : parts.length ? parts.reduce((a, b) => a + b, 0) : null;
+  f.opex_per_unit = gn("opex_total") != null ? gn("opex_total") : (f.circuit_cost_per_unit != null || f.support_fee_per_unit != null) ? (f.circuit_cost_per_unit || 0) + (f.support_fee_per_unit || 0) : null;
+  const esc = gn("escalator"); f.escalator_pct = esc == null ? null : Math.round((Math.abs(esc) <= 1 ? esc * 100 : esc) * 100) / 100;
+  const ty = String(f.term_text || "").match(/(\d+(?:\.\d+)?)\s*(y|yr|year)/i); f.term_months = ty ? Math.round(Number(ty[1]) * 12) : null;
+  // free text the provider added below the table, by column; a long block becomes titled sections
+  const notes = [], sections = [];
+  const colsWithText = {};
+  Object.entries(c).forEach(([k, v]) => {
+    const r = +k.replace(/[A-Z]+/, ""), L = k.replace(/\d+/, "");
+    if (r <= row || typeof v !== "string" || !v.trim()) return;
+    if (/^(legend|instructions:|complete all yellow|msp input|auto-filled|calculated formula|rovr input|portfolio totals)/i.test(v.trim())) return;
+    (colsWithText[L] = colsWithText[L] || []).push([r, v.trim()]);
+  });
+  Object.entries(colsWithText).forEach(([L, list]) => {
+    list.sort((a, b) => a[0] - b[0]);
+    if (list.length >= 4) {
+      let cur = null;
+      list.forEach(([, v]) => {
+        if (v === v.toUpperCase() && /[A-Z]/.test(v) && v.length < 70) { cur = { title: v.replace(/:$/, ""), items: [] }; sections.push(cur); }
+        else { if (!cur) { cur = { title: "Notes", items: [] }; sections.push(cur); } cur.items.push(v); }
+      });
+    } else list.forEach(([, v]) => { const head = String(at(L, hdr) || at(L, hdr - 1) || "").replace(/\*/g, "").trim(); notes.push(head ? `${head}: ${v}` : v); });
+  });
+  if (sections.length) f.responsibility_matrix = { sections };
+  if (txt("bom")) notes.push(`BOM: ${txt("bom")}`);
+  const blob = JSON.stringify(sections) + " " + notes.join(" ");
+  return { sheet: name, row, property: txt("property"), fields: f, notes, sections, text: blob };
+}
+// Which provider sent this file: file name first, then the provider's own notes (e.g. "DOJO NETWORKS RESPONSIBILITY").
+function rfpxGuessProvider(fileName, text, providers, preferIds) {
+  const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ");
+  const fn = " " + norm(fileName) + " ", tx = " " + norm(text) + " ";
+  const names = (p) => [p.name, ...(p.aliases || [])].map((n) => norm(n).trim()).filter((n) => n.length > 2);
+  const score = (p) => {
+    let s = 0;
+    names(p).forEach((n) => { if (fn.includes(" " + n + " ") || fn.includes(" " + n.split(" ")[0] + " ")) s = Math.max(s, 3); else if (tx.includes(" " + n + " ")) s = Math.max(s, 2); });
+    if (s && (preferIds || []).includes(p.id)) s += 1;
+    return s;
+  };
+  const ranked = providers.map((p) => ({ p, s: score(p) })).filter((x) => x.s > 0).sort((a, b) => b.s - a.s);
+  return ranked.length && (!ranked[1] || ranked[0].s > ranked[1].s) ? ranked[0].p : null;
+}
+// Line items for RFP Details from the parsed fields.
+function rfpxResponseItems(f, notes, sheet, row) {
+  const $ = (n) => `$${Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, $0 = (n) => `$${Math.round(Number(n)).toLocaleString("en-US")}`;
+  const L = [], add = (category, item, v) => { if (v != null && v !== "") L.push({ category, item, value: String(v), section: `${sheet} row ${row}` }); };
+  add("Pricing", "Circuit cost / unit / mo", f.circuit_cost_per_unit != null ? $(f.circuit_cost_per_unit) : null);
+  add("Pricing", "Support fee / unit / mo", f.support_fee_per_unit != null ? $(f.support_fee_per_unit) : null);
+  add("Pricing", "Total OpEx / unit / mo (no owner financing)", f.opex_per_unit != null ? $(f.opex_per_unit) : null);
+  add("Pricing", "Backup circuit / unit / mo", f.backup_circuit_per_unit != null ? $(f.backup_circuit_per_unit) : null);
+  add("Pricing", "Annual rate increase", f.escalator_pct != null ? `${f.escalator_pct}%` : null);
+  add("Pricing", "Contract term", f.term_text);
+  add("Pricing", "Ramp up", f.ramp_up);
+  add("CapEx", "LV / fiber / Ethernet / conduit", f.capex_lv_conduit != null ? $0(f.capex_lv_conduit) : null);
+  add("CapEx", "Labor", f.capex_labor != null ? $0(f.capex_labor) : null);
+  add("CapEx", "Equipment", f.capex_equipment != null ? $0(f.capex_equipment) : null);
+  add("CapEx", "Total CapEx", f.capex_total != null ? $0(f.capex_total) : null);
+  add("Financing", "5-yr term, 100% ISP funded / unit / mo", f.financed_5yr_per_unit != null ? $(f.financed_5yr_per_unit) : null);
+  add("Financing", "7-yr term, 100% ISP funded / unit / mo", f.financed_7yr_per_unit != null ? $(f.financed_7yr_per_unit) : null);
+  add("Financing", "10-yr term, 100% ISP funded / unit / mo", f.financed_10yr_per_unit != null ? $(f.financed_10yr_per_unit) : null);
+  add("Network & Equipment", "PMS integrations", f.pms_integration);
+  add("Network & Equipment", "Network cabling", f.network_cabling);
+  (f.equipment || []).forEach((e) => add("Network & Equipment", e.role, `${e.model || "model not given"}${e.qty != null ? ` × ${e.qty}` : ""}`));
+  add("Network & Equipment", "AP Wi-Fi", f.ap_wifi_standard);
+  add("Network & Equipment", "Wired speeds", f.wired_speed);
+  add("Network & Equipment", "Wi-Fi speeds", f.wifi_speed);
+  add("Scope of Work", "Network design", f.network_design);
+  (notes || []).forEach((n) => add("Other", "Provider note", n));
+  ((f.responsibility_matrix || {}).sections || []).forEach((s) => s.items.forEach((it) => add("Scope of Work", s.title, it)));
+  return L;
+}
+
+// ---- The RFP model: per-provider economics from proposals + property model inputs ----
+// inputs: { units, resident_fee, cap_rate, office_reduction_monthly }
+// Missing figures stay missing (never 0), and each financing term uses its own length.
+function rfpxModel(p, inputs) {
+  const u = Number(inputs.units) || 0, fee = Number(inputs.resident_fee) || 0, cap = Number(inputs.cap_rate) || 0, office = Number(inputs.office_reduction_monthly) || 0;
+  const rev = fee * u * 12;
+  const rate = p.opex_per_unit != null ? Number(p.opex_per_unit) : p.bulk_rate_amount != null ? Number(p.bulk_rate_amount) : null;
+  const capex = p.capex_total != null ? Number(p.capex_total) : null;
+  const val = (noi) => (cap > 0 && noi != null ? noi / cap : null);
+  const base = rate == null ? null : (() => {
+    const annual = rate * u * 12, noi = rev - annual + office * 12;
+    return { rate, monthly: rate * u, annual, noi, value: val(noi), capex, capexPerUnit: capex != null && u ? capex / u : null };
+  })();
+  const fin = [5, 7, 10].map((yrs) => {
+    const pay = p[`financed_${yrs}yr_per_unit`];
+    if (pay == null) return { yrs, pay: null };
+    const annual = Number(pay) * u * 12, noi = rev - annual + office * 12;
+    return { yrs, pay: Number(pay), monthly: Number(pay) * u, annual, noi, termCost: annual * yrs, value: val(noi) };
+  });
+  return { revenue: rev, base, fin };
+}
+// Scott's analysis workbook: what to write where (summary tab + inputs; his financial tab recalculates from them).
+function rfpxAnalysisFills(sheets, summaryName, property, inputs, proposals) {
+  const finName = Object.keys(sheets).find((n) => n !== summaryName && /fin/i.test(n) && n.toLowerCase().startsWith(summaryName.toLowerCase().slice(0, 4))) || `${summaryName} Fin`;
+  const S = {}, I = {}, F = {};
+  const cols = ["C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N"];
+  const list = proposals.slice(0, 12);
+  const a = inputs;
+  S.B1 = `${String(property.name).toUpperCase()} — BULK MANAGED PROPOSAL SUMMARY`;
+  S.C3 = property.name; S.C4 = a.address || null; S.C5 = [a.city, [a.state, a.zip].filter(Boolean).join(" ")].filter(Boolean).join(", ") || null;
+  S.C6 = Number(a.units) || null; S.C7 = a.buildings ? Number(a.buildings) : null; S.C8 = a.cap_rate != null ? Number(a.cap_rate) : null;
+  I.C4 = 1;
+  I.C33 = property.name; I.D33 = a.address || null; I.E33 = a.city || null; I.F33 = a.state || null; I.G33 = a.zip ? String(a.zip) : null; I.I33 = Number(a.units) || null; I.J33 = a.buildings ? Number(a.buildings) : null;
+  F.C5 = a.resident_fee != null ? Number(a.resident_fee) : null;
+  const eq = (p, role) => ((p.equipment || []).find((e) => e.role === role) || {});
+  cols.forEach((L, i) => {
+    const p = list[i];
+    I[`C${11 + i}`] = p ? p.provider : null; I[`D${11 + i}`] = !!p;
+    S[`${L}10`] = p ? p.provider : null; F[`${L}7`] = p ? p.provider : null;
+    const v = (x) => (p ? (x == null || x === "" ? "Not Provided" : x) : null);
+    S[`${L}12`] = v(p && (p.term_text || (p.term_months ? `${Math.round(p.term_months / 12)} Year` : null)));
+    S[`${L}13`] = v(p && (p.opex_per_unit != null ? Number(p.opex_per_unit) : p.bulk_rate_amount != null ? Number(p.bulk_rate_amount) : null));
+    S[`${L}14`] = v(p && (p.capex_total != null ? Number(p.capex_total) : null));
+    S[`${L}16`] = p ? (p.escalator_pct != null ? Number(p.escalator_pct) / 100 : "Not Provided") : null;
+    S[`${L}17`] = v(p && (p.backup_circuit_per_unit != null ? Number(p.backup_circuit_per_unit) : null));
+    S[`${L}18`] = p ? (p.termination || "Owner to pay remaining months of agreement") : null;
+    S[`${L}19`] = v(p && p.ramp_up);
+    S[`${L}21`] = v(p && (p.financed_5yr_per_unit != null ? Number(p.financed_5yr_per_unit) : null));
+    S[`${L}22`] = v(p && (p.financed_7yr_per_unit != null ? Number(p.financed_7yr_per_unit) : null));
+    S[`${L}23`] = v(p && (p.financed_10yr_per_unit != null ? Number(p.financed_10yr_per_unit) : null));
+    S[`${L}27`] = v(p && (p.wired_speed || null)); S[`${L}28`] = v(p && (p.wifi_speed || null));
+    S[`${L}29`] = v(p && (p.network_design || null));
+    S[`${L}31`] = v(p && (eq(p, "Switches").model || null));
+    S[`${L}32`] = v(p && (eq(p, "Unit APs").model || null));
+    S[`${L}33`] = v(p && (p.ap_wifi_standard || null));
+  });
+  return { [summaryName]: S, Inputs: I, [finName]: F };
+}
+
+// ---- Provider responses: upload returned RFP workbooks, read them cell by cell, fill RFP Details ----
+const RFPX_LEGACY = ["bulk_rate", "bulk_rate_amount", "capex", "speeds", "escalator", "escalator_pct", "term_text", "term_months"];
+async function rfpSaveResponse(supabaseClient, property, provider, parsed, file, recipient, userEmail) {
+  const f = parsed.fields;
+  const path = `rfp/${property.code}/proposals/${Date.now()}-${rfxSafe(file.name)}`;
+  const up = await supabaseClient.storage.from(ISP_BUCKET).upload(path, file, { upsert: false });
+  if (up.error) throw new Error(`Upload failed: ${up.error.message}`);
+  const { data: rows, error } = await supabaseClient.from("rfp_proposals").select("*").eq("property_code", property.code);
+  if (error) throw new Error(error.message);
+  const key = rfpProvKey(provider.name), aliasKeys = (provider.aliases || []).map(rfpProvKey);
+  const mine = (rows || []).filter((r) => r.provider_id === provider.id || [key, ...aliasKeys].includes(rfpProvKey(r.provider)))
+    .sort((a, b) => String(b.updated_at || b.created_at).localeCompare(String(a.updated_at || a.created_at)));
+  const row = (recipient && mine.find((r) => r.rfp_recipient_id === recipient.id)) || mine.find((r) => !["declined", "not_pursued"].includes(r.status)) || null;
+  const money2 = (n) => `$${Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, money0 = (n) => `$${Math.round(Number(n)).toLocaleString("en-US")}`;
+  const legacy = {
+    bulk_rate_amount: f.opex_per_unit != null ? Math.round(f.opex_per_unit * 100) / 100 : null,
+    bulk_rate: [f.opex_per_unit != null ? `${money2(f.opex_per_unit)}/unit/mo with no financing` : null,
+      [f.financed_5yr_per_unit, f.financed_7yr_per_unit, f.financed_10yr_per_unit].some((x) => x != null) ? `100% financed: ${[[5, f.financed_5yr_per_unit], [7, f.financed_7yr_per_unit], [10, f.financed_10yr_per_unit]].filter(([, v]) => v != null).map(([y, v]) => `${y}-yr ${money2(v)}`).join(", ")}` : null].filter(Boolean).join("; ") || null,
+    capex: f.capex_total != null ? `Total capex ${money0(f.capex_total)}${property.program && Number(((property.program.attributes || {})["Contract Units"]) || ((property.program.attributes || {}).Units)) ? ` (${money2(f.capex_total / Number(((property.program.attributes || {})["Contract Units"]) || ((property.program.attributes || {}).Units)))}/unit)` : ""}` : null,
+    speeds: [f.wired_speed && `In-unit wired ${f.wired_speed}`, f.wifi_speed && `wireless ${f.wifi_speed}`].filter(Boolean).join("; ") || null,
+    escalator: f.escalator_pct != null ? `Annual rate increases capped at ${f.escalator_pct}%` : null, escalator_pct: f.escalator_pct,
+    term_text: f.term_text, term_months: f.term_months,
+  };
+  const fresh = {
+    provider_id: provider.id, rfp_recipient_id: recipient ? recipient.id : (row && row.rfp_recipient_id) || null,
+    pms_integration: f.pms_integration, network_cabling: f.network_cabling, equipment: f.equipment, ap_wifi_standard: f.ap_wifi_standard,
+    wired_speed: f.wired_speed, wifi_speed: f.wifi_speed, capex_lv_conduit: f.capex_lv_conduit, capex_labor: f.capex_labor, capex_equipment: f.capex_equipment,
+    capex_total: f.capex_total, ramp_up: f.ramp_up, circuit_cost_per_unit: f.circuit_cost_per_unit, support_fee_per_unit: f.support_fee_per_unit,
+    backup_circuit_per_unit: f.backup_circuit_per_unit, opex_per_unit: f.opex_per_unit, financed_5yr_per_unit: f.financed_5yr_per_unit,
+    financed_7yr_per_unit: f.financed_7yr_per_unit, financed_10yr_per_unit: f.financed_10yr_per_unit, network_design: f.network_design,
+    responsibility_matrix: f.responsibility_matrix || null,
+    source: "rfp_template", source_detail: `Provider response: ${file.name}`, received_date: TODAY,
+    file_path: path, file_name: file.name, file_size: file.size,
+  };
+  Object.keys(fresh).forEach((k) => { if (fresh[k] == null && !["rfp_recipient_id"].includes(k)) delete fresh[k]; });
+  const items = rfpxResponseItems(f, parsed.notes, parsed.sheet, parsed.row);
+  let saved;
+  if (!row) {
+    const ins = await supabaseClient.from("rfp_proposals").insert([{ property_code: property.code, provider: provider.name, status: "received", ...fresh,
+      ...Object.fromEntries(Object.entries(legacy).filter(([, v]) => v != null)), program_type: "Bulk managed", services: ["Internet", "Managed Wi-Fi"],
+      line_items: items, notes: (parsed.notes || []).join("\n") || null, created_by: userEmail || null,
+      extraction: { response: { file_name: file.name, read_at: new Date().toISOString(), sheet: parsed.sheet, row: parsed.row } } }]).select().single();
+    if (ins.error) throw new Error(ins.error.message);
+    saved = ins.data;
+  } else {
+    const ex = row.extraction || {}, machine = !!(ex.template || ex.response);
+    const patch = { ...fresh, updated_at: new Date().toISOString() }, kept = [], replaced = [];
+    RFPX_LEGACY.forEach((k) => {
+      const nv = legacy[k]; if (nv == null) return;
+      const ov = row[k];
+      if (ov == null || ov === "" || machine) { if (ov != null && ov !== "" && String(ov) !== String(nv)) replaced.push(`${k}: ${ov}`); patch[k] = nv; }
+      else if (String(ov) !== String(nv)) kept.push(`${k} (response says ${nv})`);
+    });
+    const prefix = `${parsed.sheet} row`;
+    patch.line_items = [...(row.line_items || []).filter((li) => !String(li.section || "").startsWith(prefix)), ...items];
+    const dated = `${fmtDate(TODAY)}: provider response ${file.name} read.${replaced.length ? ` Replaced ${replaced.join("; ")}.` : ""}`;
+    patch.notes = [row.notes, dated, ...(parsed.notes || [])].filter(Boolean).join("\n");
+    if (kept.length) patch.concerns = [...(row.concerns || []), `Hand-entered values kept over the provider response: ${kept.join("; ")}`];
+    patch.status = ["requested"].includes(row.status) ? "received" : (ex.response || row.status === "received") ? "revised" : row.status;
+    patch.extraction = { ...ex, response: { file_name: file.name, read_at: new Date().toISOString(), sheet: parsed.sheet, row: parsed.row } };
+    if (!row.provider) patch.provider = provider.name;
+    const u = await supabaseClient.from("rfp_proposals").update(patch).eq("id", row.id).select().single();
+    if (u.error) throw new Error(u.error.message);
+    saved = u.data;
+  }
+  // tie it to the RFP send
+  let rec = recipient;
+  if (!rec) {
+    const s = await supabaseClient.from("rfp_sends").select("id, rfp_send_recipients(*)").eq("property_code", property.code).order("created_at", { ascending: false });
+    rec = ((s.data || []).flatMap((x) => x.rfp_send_recipients || [])).find((r) => r.provider_id === provider.id) || null;
+  }
+  if (rec) await supabaseClient.from("rfp_send_recipients").update({ draft_status: "responded", response_received_at: new Date().toISOString(), rfp_proposal_id: saved.id }).eq("id", rec.id);
+  return saved;
+}
+const rfxSafe = (n) => String(n || "file").replace(/[^A-Za-z0-9._-]+/g, "_");
+
+function RfpResponseUpload({ property, send, supabaseClient, userEmail, onDone, onCancel }) {
+  const [providers, setProviders] = useState([]);
+  const [items, setItems] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  useEffect(() => { supabaseClient.from("providers").select("id,name,aliases").eq("active", true).order("name").then(({ data }) => setProviders(data || [])); }, []);
+  const recips = (send && send.rfp_send_recipients) || [];
+  const pick = async (files) => {
+    setMsg(""); const out = [];
+    for (const file of files) {
+      try {
+        const sheets = await rfpxReadSheets(JSZip, new Uint8Array(await file.arrayBuffer()));
+        const parsed = rfpxParseResponse(sheets, property.name);
+        if (!parsed || parsed.empty) { out.push({ file, err: parsed ? "No filled-in property row on the RFP Response tab." : "Not the RFP response template (no RFP Response tab). Use + Add provider details to have Claude read it." }); continue; }
+        const guess = rfpxGuessProvider(file.name, parsed.text, providers, recips.map((r) => r.provider_id));
+        out.push({ file, parsed, providerId: guess ? guess.id : "" });
+      } catch (e) { out.push({ file, err: `Couldn't read it: ${e.message}` }); }
+    }
+    setItems(out);
+  };
+  const save = async () => {
+    setBusy(true); let ok = 0; const errs = [];
+    for (const it of items) {
+      if (it.err || !it.providerId) continue;
+      const prov = providers.find((p) => p.id === Number(it.providerId));
+      const rec = recips.find((r) => r.provider_id === prov.id) || null;
+      try { await rfpSaveResponse(supabaseClient, property, prov, it.parsed, it.file, rec, userEmail); ok++; } catch (e) { errs.push(`${it.file.name}: ${e.message}`); }
+    }
+    setBusy(false);
+    setMsg(`Saved ${ok} response${ok === 1 ? "" : "s"} to RFP Details.${errs.length ? ` ${errs.join(" · ")}` : ""}`);
+    if (ok && onDone) onDone();
+    if (!errs.length) setItems([]);
+  };
+  const $ = (n) => (n == null ? "—" : `$${Number(n).toLocaleString("en-US", { maximumFractionDigits: 2 })}`);
+  return (
+    <div className="rfps-upl">
+      <div className="dim" style={{ fontSize: 11.5, marginBottom: 4 }}>Drop in the returned RFP workbooks (one per provider, any number at once). Each is read cell by cell from its RFP Response tab and matched to its provider; check the matches, then save.</div>
+      <input type="file" multiple accept=".xlsx,.xlsm" onChange={(e) => pick(Array.from(e.target.files || []))} />
+      {items.map((it, i) => (
+        <div key={i} className="cl2-row" style={{ fontSize: 12, alignItems: "flex-start", flexWrap: "wrap", gap: 6 }}>
+          <span style={{ flex: "1 1 220px", minWidth: 0 }}>{it.file.name}
+            {it.err ? <div style={{ color: "#ff8f86" }}>{it.err}</div> : <div className="dim">OpEx {$(it.parsed.fields.opex_per_unit)}/unit · CapEx {$(it.parsed.fields.capex_total)} · 5/7/10 yr {[it.parsed.fields.financed_5yr_per_unit, it.parsed.fields.financed_7yr_per_unit, it.parsed.fields.financed_10yr_per_unit].map($).join(" / ")}</div>}</span>
+          {!it.err && <select className="cl2-input" value={it.providerId} onChange={(e) => setItems((xs) => xs.map((x, j) => j === i ? { ...x, providerId: e.target.value } : x))}>
+            <option value="">Which provider?</option>{providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>}
+        </div>
+      ))}
+      <div className="rfps-row">
+        {items.some((x) => !x.err) && <button className="btn-primary" disabled={busy || items.some((x) => !x.err && !x.providerId)} onClick={save}>{busy ? "Saving…" : `Save ${items.filter((x) => !x.err).length} response${items.filter((x) => !x.err).length === 1 ? "" : "s"}`}</button>}
+        {onCancel && <button className="btn-ghost" onClick={onCancel}>Close</button>}
+      </div>
+      {msg && <div className="cl2-guide" style={{ fontStyle: "normal" }}>{msg}</div>}
+    </div>
+  );
+}
+
+// ---- Model inputs + consolidated export ----
+function rfpModelDefaults(property, row) {
+  const a = (property.program || {}).attributes || {};
+  return { units: (row && row.units) || Number(a["Contract Units"] || a.Units) || "", resident_fee: row && row.resident_fee != null ? Number(row.resident_fee) : "",
+    cap_rate: row && row.cap_rate != null ? Number(row.cap_rate) : 0.05, office_reduction_monthly: row && row.office_reduction_monthly != null ? Number(row.office_reduction_monthly) : 0,
+    lease_up_units_per_month: row && row.lease_up_units_per_month != null ? Number(row.lease_up_units_per_month) : "", penetration_pct: row && row.penetration_pct != null ? Number(row.penetration_pct) : "" };
+}
+async function rfpExportConsolidated(supabaseClient, property, proposals) {
+  const [t, m] = await Promise.all([
+    supabaseClient.from("rfp_templates").select("*").eq("kind", "analysis").eq("active", true).order("id", { ascending: false }).limit(1),
+    supabaseClient.from("rfp_model_inputs").select("*").eq("property_code", property.code).maybeSingle(),
+  ]);
+  const tpl = (t.data || [])[0];
+  if (!tpl || !tpl.file_b64) throw new Error("Upload the consolidated analysis template first (Templates, in the provider selection & RFP send panel).");
+  const bytes = rfpsB64ToBytes(tpl.file_b64);
+  const sheets = await rfpxReadSheets(JSZip, bytes);
+  const summary = Object.keys(sheets).find((n) => Object.values(sheets[n]).some((v) => /PROPOSAL SUMMARY/i.test(String(v))));
+  if (!summary) throw new Error("The analysis template has no PROPOSAL SUMMARY tab.");
+  const a = (property.program || {}).attributes || {};
+  const mi = rfpmInputs(m.data, property);
+  const inputs = { ...mi, resident_fee: mi.resident_rate, address: a.Address, city: a.City, state: a.State, zip: a.Zip };
+  const list = (proposals || []).filter((p) => p.property_code === property.code && !["declined", "not_pursued"].includes(p.status))
+    .sort((x, y) => String(x.provider || "").localeCompare(String(y.provider || "")));
+  if (!list.length) throw new Error("No provider proposals to export.");
+  const fills = rfpxAnalysisFills(sheets, summary, property, inputs, list);
+  const finName = Object.keys(fills).find((k) => k !== summary && k !== "Inputs");
+  const short = String(property.name).replace(/[\\/?*[\]:']/g, " ").slice(0, 26).trim();
+  const out = await rfpxFill(JSZip, bytes, fills, { [summary]: short, [finName]: `${short} Fin` });
+  rfpsDownload(`${rfpxSafeName(property.name)}_RFP Financial Analysis_${rfpxMDY(TODAY)}.xlsx`, out, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+  return list.length;
+}
+
+// ---- RFP economic model: month-by-month projection per provider and scenario ----
+// Model inputs (rfp_model_inputs): every field is editable per property.
+const RFPM_DEFAULTS = {
+  resident_rate: 70,              // $/unit/mo billed to residents (1 Gig standard)
+  resident_rate_escalator_pct: 0, // annual increase on the resident rate
+  escalator_mode: "proposed",     // "proposed" (each provider's own cap) or "negotiated"
+  negotiated_escalator_pct: 3,    // the team's usual negotiated cap
+  stabilized_occupancy_pct: 95,
+  lease_up: false,                // new construction: occupancy starts at 0 and leases up
+  lease_up_units_per_month: 25,   // leasing velocity
+  stabilized_penetration_pct: 100,// share of occupied units billed (bulk = 100%; opt-out states lower)
+  adoption_ramp_months: 0,        // months for penetration to reach stabilized (0 = immediate)
+  include_backup_circuit: false,
+  office_reduction_monthly: 0,
+  horizon_years: 10,              // analysis length for the no-financing scenario
+  discount_rate_pct: 8,
+  cap_rate: 0.05,
+};
+function rfpmInputs(row, property) {
+  const a = ((property && property.program) || {}).attributes || {};
+  const r = row || {};
+  const pick = (k) => (r[k] != null && r[k] !== "" ? r[k] : RFPM_DEFAULTS[k]);
+  const units = Number(r.units || a["Contract Units"] || a.Units) || 0;
+  const isNew = /new|construct|develop|lease/i.test(String(a["Project Type"] || ""));
+  return {
+    units, resident_rate: Number(r.resident_rate != null ? r.resident_rate : (r.resident_fee != null ? r.resident_fee : RFPM_DEFAULTS.resident_rate)),
+    resident_rate_escalator_pct: Number(pick("resident_rate_escalator_pct")), escalator_mode: pick("escalator_mode"), negotiated_escalator_pct: Number(pick("negotiated_escalator_pct")),
+    stabilized_occupancy_pct: Number(pick("stabilized_occupancy_pct")), lease_up: r.lease_up != null ? !!r.lease_up : isNew,
+    lease_up_units_per_month: Number(pick("lease_up_units_per_month")), stabilized_penetration_pct: Number(pick("stabilized_penetration_pct")),
+    adoption_ramp_months: Number(pick("adoption_ramp_months")), include_backup_circuit: !!pick("include_backup_circuit"),
+    office_reduction_monthly: Number(pick("office_reduction_monthly")), horizon_years: Number(pick("horizon_years")), discount_rate_pct: Number(pick("discount_rate_pct")),
+    cap_rate: Number(pick("cap_rate")),
+  };
+}
+// How a provider ramps its charges during lease-up, from its ramp text.
+// "20%, 40%, 60%, 80%, 100%" (by quarter) -> quarterly steps; "12 Months" -> billed on occupied units for 12 months; nothing -> full from month 1.
+function rfpmRamp(text) {
+  const t = String(text || "");
+  const pcts = [...t.matchAll(/(\d{1,3})\s*%/g)].map((m) => Number(m[1]) / 100).filter((x) => x > 0 && x <= 1);
+  if (pcts.length >= 2) { const per = /month/i.test(t) && !/quarter/i.test(t) ? 1 : 3; return { kind: "steps", steps: pcts, per, label: `${pcts.map((x) => `${Math.round(x * 100)}%`).join(" / ")} by ${per === 3 ? "quarter" : "month"}` }; }
+  const mo = t.match(/(\d+)\s*(month|mo)/i);
+  if (mo) return { kind: "occupied", months: Number(mo[1]), label: `Billed on occupied units for ${mo[1]} months` };
+  return { kind: "none", label: "No ramp" };
+}
+function rfpmRampFactor(ramp, m, occShare) {
+  if (ramp.kind === "steps") { const i = Math.floor((m - 1) / ramp.per); return i < ramp.steps.length ? ramp.steps[i] : 1; }
+  if (ramp.kind === "occupied") return m <= ramp.months ? Math.min(1, occShare) : 1;
+  return 1;
+}
+// scenario: "none" (owner funds capex, pays the no-financing monthly rate) or 5 / 7 / 10 (100% provider-funded at that term)
+function rfpmProject(p, inp, scenario) {
+  const fin = scenario !== "none";
+  const pay = fin ? p[`financed_${scenario}yr_per_unit`] : null;
+  const opex = p.opex_per_unit != null ? Number(p.opex_per_unit) : (p.bulk_rate_amount != null ? Number(p.bulk_rate_amount) : null);
+  if (fin && pay == null) return { available: false, reason: `No ${scenario}-year financed rate proposed` };
+  if (!fin && opex == null) return { available: false, reason: "No monthly rate proposed" };
+  const capex = fin ? 0 : (p.capex_total != null ? Number(p.capex_total) : null);
+  const years = fin ? Number(scenario) : inp.horizon_years, months = years * 12;
+  const U = inp.units, stabOcc = U * inp.stabilized_occupancy_pct / 100;
+  const proposedEsc = p.escalator_pct != null ? Number(p.escalator_pct) : null;
+  const esc = inp.escalator_mode === "negotiated" ? inp.negotiated_escalator_pct : (proposedEsc != null ? proposedEsc : inp.negotiated_escalator_pct);
+  const ramp = fin ? { kind: "none", label: "None (financed payment)" } : rfpmRamp(p.ramp_up);
+  const circuit = p.circuit_cost_per_unit != null ? Number(p.circuit_cost_per_unit) : null, support = p.support_fee_per_unit != null ? Number(p.support_fee_per_unit) : null;
+  const split = !fin && circuit != null && support != null;
+  const backup = inp.include_backup_circuit && p.backup_circuit_per_unit != null ? Number(p.backup_circuit_per_unit) : 0;
+  const rows = []; let cum = -(capex || 0), payback = null, wentNeg = !!capex, npv = -(capex || 0);
+  const r = inp.discount_rate_pct / 100 / 12;
+  for (let m = 1; m <= months; m++) {
+    const y = Math.ceil(m / 12), escF = Math.pow(1 + esc / 100, y - 1), resF = Math.pow(1 + inp.resident_rate_escalator_pct / 100, y - 1);
+    const occ = inp.lease_up ? Math.min(stabOcc, inp.lease_up_units_per_month * m) : stabOcc;
+    const pen = (inp.adoption_ramp_months > 0 ? Math.min(1, m / inp.adoption_ramp_months) : 1) * inp.stabilized_penetration_pct / 100;
+    const billed = occ * pen;
+    const revenue = billed * inp.resident_rate * resF;
+    let cost;
+    if (fin) cost = U * Number(pay) * escF;
+    else {
+      const f = rfpmRampFactor(ramp, m, U ? occ / U : 1);
+      cost = split ? U * circuit * escF + U * support * f * escF : U * opex * escF;
+    }
+    cost += U * backup * escF;
+    const net = revenue - cost + inp.office_reduction_monthly;
+    cum += net; npv += net / Math.pow(1 + r, m);
+    if (cum < 0) wentNeg = true;
+    if (payback == null && wentNeg && cum >= 0) payback = m;
+    rows.push({ m, y, occ, billed, pen, revenue, cost, net, cum });
+  }
+  if (!wentNeg) payback = 0;
+  const yearsArr = [];
+  for (let y = 1; y <= years; y++) {
+    const rs = rows.filter((x) => x.y === y);
+    yearsArr.push({ y, revenue: rs.reduce((a, b) => a + b.revenue, 0), cost: rs.reduce((a, b) => a + b.cost, 0), net: rs.reduce((a, b) => a + b.net, 0),
+      billedAvg: rs.reduce((a, b) => a + b.billed, 0) / rs.length, occAvg: rs.reduce((a, b) => a + b.occ, 0) / rs.length, cumEnd: rs[rs.length - 1].cum });
+  }
+  const totalRevenue = rows.reduce((a, b) => a + b.revenue, 0), totalCost = rows.reduce((a, b) => a + b.cost, 0);
+  const profit = totalRevenue - totalCost + inp.office_reduction_monthly * months - (capex || 0);
+  const stabNoi = yearsArr[yearsArr.length - 1].net;
+  const irr = capex ? rfpmIrr([-capex, ...rows.map((x) => x.net)]) : null;
+  return {
+    available: true, scenario, years, capex, esc, escSource: inp.escalator_mode === "negotiated" ? "negotiated" : (proposedEsc != null ? "proposed" : "assumed (not proposed)"),
+    ramp, rampApplied: !fin && ramp.kind !== "none" && split, rampSkipped: !fin && ramp.kind !== "none" && !split,
+    noCapex: !fin && capex == null,
+    rows, yearsArr, totalRevenue, totalCost, profit, roi: capex ? profit / capex : null, payback, npv, irr: irr == null ? null : irr * 12,
+    stabNoi, value: inp.cap_rate > 0 ? stabNoi / inp.cap_rate : null, year1Penetration: yearsArr[0].billedAvg / (U || 1),
+  };
+}
+function rfpmIrr(flows) {
+  const f = (rate) => flows.reduce((a, c, i) => a + c / Math.pow(1 + rate, i), 0);
+  let lo = -0.99, hi = 1;
+  if (f(lo) * f(hi) > 0) return null;
+  for (let i = 0; i < 200; i++) { const mid = (lo + hi) / 2; if (f(lo) * f(mid) <= 0) hi = mid; else lo = mid; }
+  return (lo + hi) / 2;
+}
+// Legislation tracker items that touch this property, with what each means for the bid.
+const RFPM_ACTIVE = /enacted|in effect|passed/i, RFPM_WATCH = /pending|proposed|watch|carried/i;
+function rfpmLegisFlags(items, state, city) {
+  const st = String(state || "").toUpperCase(), c = String(city || "").toLowerCase().trim();
+  const out = [];
+  (items || []).forEach((i) => {
+    if (/failed/i.test(i.status || "")) return;
+    const lvl = String(i.level || ""), j = String(i.jurisdiction || "").toLowerCase();
+    let applies = false, check = false;
+    if (lvl === "Federal") applies = true;
+    else if (String(i.state || "").toUpperCase() !== st) return;
+    else if (lvl === "State") applies = true;
+    else if (lvl === "City") applies = !!c && (j === c || j.includes(c) || c.includes(j));
+    else check = true; // county: confirm the property is in it
+    if (!applies && !check) return;
+    const active = RFPM_ACTIVE.test(i.status || ""), watch = RFPM_WATCH.test(i.status || "");
+    const cat = String(i.category || "");
+    let effect = null, adjust = null;
+    if (/opt-?out/i.test(cat) && active) { effect = "Residents can opt out of the bulk charge: model a stabilized penetration below 100% (team standard 80%)."; adjust = { stabilized_penetration_pct: 80 }; }
+    else if (/opt-?in/i.test(i.title || "") && active) effect = "Optional services need resident opt-in: set penetration to the expected opt-in rate.";
+    else if (/fee caps/i.test(cat) && active) effect = "Resident charge may be capped at cost or limited markup: check the resident rate against the provider cost before bidding.";
+    else if (/mandatory access/i.test(cat) && active) effect = "Other providers may have a right to serve residents: weigh exclusivity and expected take rate.";
+    else if (/all-in/i.test(cat) && active) effect = "Mandatory internet fee must be included in advertised rent.";
+    else if (watch) effect = "Pending: watch; no change to the model yet.";
+    out.push({ id: i.id, measure: i.measure, title: i.title, jurisdiction: i.jurisdiction, level: lvl, status: i.status, impact: i.impact, category: cat,
+      effective: i.effective, summary: i.summary, bulkImpact: i.bulkImpact, effect, adjust, active, watch, countyCheck: check });
+  });
+  const rank = (f) => (f.adjust ? 0 : f.active && f.impact === "High" ? 1 : f.active ? 2 : 3);
+  return out.sort((a, b) => rank(a) - rank(b));
+}
+
+// ---- RFP model in RFP Details: inputs, legislation flags, scenarios, charts, PDF report ----
+const RFPM_SCEN = [["none", "No financing"], [5, "5-yr financed"], [7, "7-yr financed"], [10, "10-yr financed"]];
+const RFPM_COLORS = ["#2f6fdf", "#e07b39", "#2aa876", "#a05bd6", "#d6455d", "#1fa3b3", "#8a6d1f", "#5b6b7f", "#c2457f", "#3d8b3d", "#7a4fd1", "#b5651d"];
+const rfpm$ = (n, d) => (n == null || !isFinite(n) ? "—" : `${n < 0 ? "-" : ""}$${Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: d || 0, maximumFractionDigits: d || 0 })}`);
+const rfpmPct = (n, d) => (n == null || !isFinite(n) ? "—" : `${(n * 100).toFixed(d == null ? 1 : d)}%`);
+const rfpmPay = (m) => (m == null ? "Not within term" : m === 0 ? "Immediate" : `${Math.floor(m / 12) ? `${Math.floor(m / 12)} yr ` : ""}${m % 12 ? `${m % 12} mo` : ""}`.trim());
+const rfpmEscH = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+// line chart as an SVG string. series: [{ name, color, points:[[x,y]] }]
+function rfpmLineSvg(series, opts) {
+  const W = opts.w || 680, H = opts.h || 260, L = 64, R = 14, T = 14, B = 34;
+  const xs = series.flatMap((s) => s.points.map((p) => p[0])), ys = series.flatMap((s) => s.points.map((p) => p[1]));
+  if (!xs.length) return "";
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(0, ...ys), y1 = Math.max(0, ...ys) || 1;
+  const sx = (x) => L + (x - x0) / ((x1 - x0) || 1) * (W - L - R), sy = (y) => T + (y1 - y) / ((y1 - y0) || 1) * (H - T - B);
+  const ticks = 5, grid = [];
+  for (let i = 0; i <= ticks; i++) { const v = y0 + (y1 - y0) * i / ticks; grid.push(`<line x1="${L}" x2="${W - R}" y1="${sy(v)}" y2="${sy(v)}" stroke="#e3e7ee"/><text x="${L - 6}" y="${sy(v) + 4}" text-anchor="end" font-size="10" fill="#5b6575">${opts.fmtY ? opts.fmtY(v) : Math.round(v)}</text>`); }
+  const xt = []; const step = opts.xStep || Math.max(1, Math.round((x1 - x0) / 10));
+  for (let x = x0; x <= x1; x += step) xt.push(`<text x="${sx(x)}" y="${H - B + 16}" text-anchor="middle" font-size="10" fill="#5b6575">${opts.fmtX ? opts.fmtX(x) : x}</text>`);
+  const zero = y0 < 0 ? `<line x1="${L}" x2="${W - R}" y1="${sy(0)}" y2="${sy(0)}" stroke="#9aa3b2" stroke-dasharray="4 3"/>` : "";
+  const lines = series.map((s) => `<polyline fill="none" stroke="${s.color}" stroke-width="2.2" points="${s.points.map((p) => `${sx(p[0]).toFixed(1)},${sy(p[1]).toFixed(1)}`).join(" ")}"/>`).join("");
+  const legend = series.map((s, i) => `<g transform="translate(${L + i * 130},${H + 10})"><rect width="10" height="10" y="-9" fill="${s.color}" rx="2"/><text x="14" font-size="10.5" fill="#26303d">${rfpmEscH(s.name)}</text></g>`).join("");
+  return `<svg viewBox="0 0 ${W} ${H + 18}" width="100%" xmlns="http://www.w3.org/2000/svg">${grid.join("")}${zero}${xt.join("")}${lines}${legend}${opts.xLabel ? `<text x="${W - R}" y="${H - B + 30}" text-anchor="end" font-size="9.5" fill="#5b6575">${opts.xLabel}</text>` : ""}</svg>`;
+}
+// grouped bars. groups: [{ label, bars:[{ name, color, v }] }]
+function rfpmBarSvg(groups, opts) {
+  const W = opts.w || 680, H = opts.h || 240, L = 64, R = 10, T = 12, B = 40;
+  const vals = groups.flatMap((g) => g.bars.map((b) => b.v)).filter((v) => v != null);
+  if (!vals.length) return "";
+  const y0 = Math.min(0, ...vals), y1 = Math.max(0, ...vals) || 1, sy = (y) => T + (y1 - y) / ((y1 - y0) || 1) * (H - T - B);
+  const gw = (W - L - R) / groups.length, n = Math.max(...groups.map((g) => g.bars.length)), bw = Math.min(28, (gw - 12) / n);
+  const grid = []; for (let i = 0; i <= 4; i++) { const v = y0 + (y1 - y0) * i / 4; grid.push(`<line x1="${L}" x2="${W - R}" y1="${sy(v)}" y2="${sy(v)}" stroke="#e3e7ee"/><text x="${L - 6}" y="${sy(v) + 4}" text-anchor="end" font-size="10" fill="#5b6575">${opts.fmtY ? opts.fmtY(v) : Math.round(v)}</text>`); }
+  const bars = groups.map((g, gi) => {
+    const gx = L + gi * gw + (gw - bw * g.bars.length) / 2;
+    return g.bars.map((b, bi) => b.v == null ? "" : `<rect x="${gx + bi * bw}" y="${Math.min(sy(b.v), sy(0))}" width="${bw - 3}" height="${Math.abs(sy(b.v) - sy(0))}" fill="${b.color}" rx="2"/>`).join("")
+      + `<text x="${L + gi * gw + gw / 2}" y="${H - B + 15}" text-anchor="middle" font-size="10.5" fill="#26303d">${rfpmEscH(g.label)}</text>`;
+  }).join("");
+  const names = [...new Map(groups.flatMap((g) => g.bars).map((b) => [b.name, b.color])).entries()];
+  const legend = names.map(([nm, c], i) => `<g transform="translate(${L + i * 130},${H - 4})"><rect width="10" height="10" y="-9" fill="${c}" rx="2"/><text x="14" font-size="10.5" fill="#26303d">${rfpmEscH(nm)}</text></g>`).join("");
+  return `<svg viewBox="0 0 ${W} ${H + 12}" width="100%" xmlns="http://www.w3.org/2000/svg">${grid.join("")}<line x1="${L}" x2="${W - R}" y1="${sy(0)}" y2="${sy(0)}" stroke="#9aa3b2"/>${bars}${legend}</svg>`;
+}
+
+// The client report: print-ready pages (Save as PDF from the print dialog).
+function rfpmReportHtml({ property, inp, list, flags, scenario, preparedBy }) {
+  const a = (property.program || {}).attributes || {};
+  const E = rfpmEscH, color = (i) => RFPM_COLORS[i % RFPM_COLORS.length];
+  const all = list.map((p, i) => ({ p, i, color: color(i), runs: Object.fromEntries(RFPM_SCEN.map(([k]) => [k, rfpmProject(p, inp, k)])) }));
+  const sel = all.map((x) => ({ ...x, r: x.runs[scenario] })).filter((x) => x.r.available);
+  const scenLabel = (RFPM_SCEN.find(([k]) => String(k) === String(scenario)) || [])[1];
+  const best = sel.slice().sort((x, y) => y.r.npv - x.r.npv)[0];
+  const dateStr = new Date().toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
+  const page = (title, body, n) => `<section class="pg"><header><span>${E(property.name)} · Internet Services RFP Analysis</span><span>${E(title)}</span></header>${body}<footer><span>Greystar Advisory Services · Confidential</span><span>${n}</span></footer></section>`;
+  let n = 1; const pages = [];
+  // 1. cover + summary
+  const tiles = best ? [["Highest NPV", `${E(best.p.provider)}`], ["Profit over term", rfpm$(best.r.profit)], ["NPV @ " + inp.discount_rate_pct + "%", rfpm$(best.r.npv)],
+    ["Payback", rfpmPay(best.r.payback)], ["Stabilized annual net", rfpm$(best.r.stabNoi)], ["Value @ " + (inp.cap_rate * 100).toFixed(1) + "% cap", rfpm$(best.r.value)]] : [];
+  pages.push(page("Summary", `
+    <div class="cover"><div class="eyebrow">Internet Services RFP · Economic Analysis</div><h1>${E(property.name)}</h1>
+      <div class="sub">${E([a.Address, a.City, a.State].filter(Boolean).join(", "))}${a.Client ? ` · Prepared for ${E(a.Client)}` : ""}</div>
+      <div class="sub">${E(dateStr)} · ${E(preparedBy || "Greystar Advisory Services")} · Scenario shown: <b>${E(scenLabel)}</b></div></div>
+    <div class="tiles">${tiles.map(([k, v]) => `<div class="tile"><div class="k">${E(k)}</div><div class="v">${v}</div></div>`).join("")}</div>
+    <h2>Providers compared (${E(scenLabel)})</h2>
+    <table class="t"><thead><tr><th>Provider</th><th>Owner capex</th><th>Year-1 cost</th><th>Profit over ${sel[0] ? sel[0].r.years : ""} yrs</th><th>NPV</th><th>${scenario === "none" ? "IRR" : "Payback"}</th><th>Stabilized net / yr</th><th>Value @ cap</th></tr></thead>
+    <tbody>${sel.map((x) => `<tr${best && x.p.id === best.p.id ? ' class="best"' : ""}><td><span class="dot" style="background:${x.color}"></span>${E(x.p.provider)}</td><td>${x.r.noCapex ? "Not proposed" : rfpm$(x.r.capex)}</td><td>${rfpm$(x.r.yearsArr[0].cost)}</td><td>${rfpm$(x.r.profit)}</td><td>${rfpm$(x.r.npv)}</td><td>${scenario === "none" ? rfpmPct(x.r.irr) : rfpmPay(x.r.payback)}</td><td>${rfpm$(x.r.stabNoi)}</td><td>${rfpm$(x.r.value)}</td></tr>`).join("")}</tbody></table>
+    ${sel.some((x) => x.r.noCapex) ? `<p class="note">No owner capex was proposed by ${sel.filter((x) => x.r.noCapex).map((x) => E(x.p.provider)).join(", ")}; modeled with none (typically a provider-funded bulk agreement). Confirm before comparing.</p>` : ""}
+    ${all.filter((x) => !x.runs[scenario].available).length ? `<p class="note">Not priced for this scenario: ${all.filter((x) => !x.runs[scenario].available).map((x) => E(x.p.provider)).join(", ")}.</p>` : ""}
+    <h2>Cumulative cash flow</h2>${rfpmLineSvg(sel.map((x) => ({ name: x.p.provider, color: x.color, points: [[0, -(x.r.capex || 0)], ...x.r.rows.map((r) => [r.m, r.cum])] })), { fmtY: (v) => rfpm$(v / 1000) + "k", fmtX: (x) => `Y${Math.round(x / 12)}`, xStep: 12, xLabel: "Months" })}
+  `, n++));
+  // 2. assumptions + regulatory
+  const flagRows = flags.filter((f) => f.active || f.watch);
+  pages.push(page("Assumptions & regulatory review", `
+    <h2>Model assumptions</h2>
+    <table class="t kv"><tbody>
+      <tr><td>Units</td><td>${inp.units}</td><td>Resident rate (1 Gig)</td><td>${rfpm$(inp.resident_rate, 2)} / unit / mo${inp.resident_rate_escalator_pct ? `, +${inp.resident_rate_escalator_pct}% / yr` : ", flat"}</td></tr>
+      <tr><td>Occupancy</td><td>${inp.lease_up ? `Lease-up at ${inp.lease_up_units_per_month} units / mo to ${inp.stabilized_occupancy_pct}%` : `Stabilized at ${inp.stabilized_occupancy_pct}%`}</td><td>Penetration (billed share of occupied)</td><td>${inp.stabilized_penetration_pct}% stabilized${inp.adoption_ramp_months ? `, reached over ${inp.adoption_ramp_months} months` : ""}</td></tr>
+      <tr><td>Provider rate increases</td><td>${inp.escalator_mode === "negotiated" ? `Negotiated ${inp.negotiated_escalator_pct}% / yr for all` : `As proposed (${inp.negotiated_escalator_pct}% where none was given)`}</td><td>Backup circuit</td><td>${inp.include_backup_circuit ? "Included" : "Excluded"}</td></tr>
+      <tr><td>Analysis term</td><td>No financing: ${inp.horizon_years} yrs; financed: the financing term</td><td>Discount rate / cap rate</td><td>${inp.discount_rate_pct}% / ${(inp.cap_rate * 100).toFixed(2)}%</td></tr>
+      <tr><td>Office internet savings</td><td>${rfpm$(inp.office_reduction_monthly)} / mo</td><td>Year-1 billed penetration (modeled)</td><td>${best ? rfpmPct(best.r.year1Penetration) : "—"}</td></tr>
+    </tbody></table>
+    <h2>Adoption ramp</h2>${sel[0] ? rfpmLineSvg([{ name: "Occupied units", color: "#9aa3b2", points: sel[0].r.rows.slice(0, 60).map((r) => [r.m, r.occ]) }, { name: "Billed units", color: "#2f6fdf", points: sel[0].r.rows.slice(0, 60).map((r) => [r.m, r.billed]) }], { h: 200, fmtX: (x) => `M${x}`, xStep: 6, xLabel: "First 60 months" }) : ""}
+    <h2>Regulatory review (${E(a.State || "")}${a.City ? `, ${E(a.City)}` : ""})</h2>
+    ${flagRows.length ? `<table class="t"><thead><tr><th>Measure</th><th>Jurisdiction</th><th>Status</th><th>What it means for this bid</th></tr></thead><tbody>${flagRows.map((f) => `<tr><td><b>${E(f.measure)}</b><br><span class="mut">${E(f.title)}</span></td><td>${E(f.jurisdiction)}${f.countyCheck ? " (confirm county)" : ""}</td><td>${E(f.status)}${f.effective ? `<br><span class="mut">eff. ${E(f.effective)}</span>` : ""}</td><td>${E(f.effect || f.bulkImpact || "")}</td></tr>`).join("")}</tbody></table>` : `<p class="note">No tracked state or local measures for this location.</p>`}
+  `, n++));
+  // 3. pricing comparison
+  const row = (label, f) => `<tr><td>${label}</td>${list.map((p) => `<td>${f(p)}</td>`).join("")}</tr>`;
+  const eq = (p, role) => ((p.equipment || []).find((e) => e.role === role) || {});
+  pages.push(page("Provider proposals", `
+    <h2>Proposal terms as submitted</h2>
+    <table class="t cmp"><thead><tr><th></th>${list.map((p, i) => `<th><span class="dot" style="background:${color(i)}"></span>${E(p.provider)}</th>`).join("")}</tr></thead><tbody>
+      ${row("Monthly rate, no financing", (p) => rfpm$(p.opex_per_unit != null ? Number(p.opex_per_unit) : p.bulk_rate_amount, 2))}
+      ${row("Circuit / support", (p) => p.circuit_cost_per_unit != null ? `${rfpm$(Number(p.circuit_cost_per_unit), 2)} / ${rfpm$(Number(p.support_fee_per_unit), 2)}` : "—")}
+      ${row("Backup circuit", (p) => rfpm$(p.backup_circuit_per_unit != null ? Number(p.backup_circuit_per_unit) : null, 2))}
+      ${row("Owner capex", (p) => rfpm$(p.capex_total != null ? Number(p.capex_total) : null))}
+      ${row("Capex per unit", (p) => p.capex_total != null && inp.units ? rfpm$(Number(p.capex_total) / inp.units) : "—")}
+      ${row("5 / 7 / 10-yr financed", (p) => [5, 7, 10].map((y) => p[`financed_${y}yr_per_unit`] != null ? rfpm$(Number(p[`financed_${y}yr_per_unit`]), 2) : "—").join(" / "))}
+      ${row("Annual increase", (p) => p.escalator_pct != null ? `${p.escalator_pct}%` : "Not stated")}
+      ${row("Ramp", (p) => E(rfpmRamp(p.ramp_up).label))}
+      ${row("Term", (p) => E(p.term_text || (p.term_months ? `${p.term_months} mo` : "—")))}
+      ${row("Speeds", (p) => E([p.wired_speed, p.wifi_speed].filter(Boolean).join(" wired / ") || p.speeds || "—"))}
+      ${row("Unit APs", (p) => E(eq(p, "Unit APs").model ? `${eq(p, "Unit APs").model}${eq(p, "Unit APs").qty ? ` × ${eq(p, "Unit APs").qty}` : ""}` : "—"))}
+      ${row("PMS", (p) => E(p.pms_integration || "—"))}
+    </tbody></table>
+    <h2>Profit over term by financing option</h2>
+    ${rfpmBarSvg(RFPM_SCEN.map(([k, l]) => ({ label: l, bars: all.map((x) => ({ name: x.p.provider, color: x.color, v: x.runs[k].available ? x.runs[k].profit : null })) })), { fmtY: (v) => rfpm$(v / 1000) + "k" })}
+  `, n++));
+  // 4. revenue vs expense by year
+  pages.push(page("Revenue, expense and cash flow", `
+    <h2>Annual revenue vs provider cost (${E(scenLabel)})</h2>
+    ${rfpmBarSvg((sel[0] ? sel[0].r.yearsArr : []).map((y, yi) => ({ label: `Y${y.y}`, bars: [{ name: "Resident revenue", color: "#2aa876", v: y.revenue }, ...sel.map((x) => ({ name: `${x.p.provider} cost`, color: x.color, v: x.r.yearsArr[yi] ? x.r.yearsArr[yi].cost : null }))] })), { h: 260, fmtY: (v) => rfpm$(v / 1000) + "k" })}
+    <h2>Annual net cash flow</h2>
+    ${rfpmBarSvg((sel[0] ? sel[0].r.yearsArr : []).map((y, yi) => ({ label: `Y${y.y}`, bars: sel.map((x) => ({ name: x.p.provider, color: x.color, v: x.r.yearsArr[yi] ? x.r.yearsArr[yi].net - (yi === 0 ? (x.r.capex || 0) : 0) : null })) })), { h: 240, fmtY: (v) => rfpm$(v / 1000) + "k" })}
+    <p class="note">Year 1 net cash flow includes the owner's capex where the provider is not financing the build.</p>
+  `, n++));
+  // 5. per provider pages
+  sel.forEach((x) => {
+    const r = x.r, p = x.p, sections = ((p.responsibility_matrix || {}).sections || []).filter((s) => !/^notes$/i.test(s.title)).slice(0, 4);
+    pages.push(page(p.provider, `
+      <h2><span class="dot" style="background:${x.color}"></span>${E(p.provider)} · ${E(scenLabel)}</h2>
+      <div class="tiles">${[["Owner capex", r.noCapex ? "Not proposed" : rfpm$(r.capex)], ["Profit over term", rfpm$(r.profit)], ["NPV", rfpm$(r.npv)], [scenario === "none" ? "IRR / ROI" : "Payback", scenario === "none" ? `${rfpmPct(r.irr)} / ${r.roi != null ? `${(r.roi * 100).toFixed(0)}%` : "—"}` : rfpmPay(r.payback)], ["Rate increase used", `${r.esc}% (${E(r.escSource)})`], ["Ramp", E(r.rampApplied ? r.ramp.label : r.rampSkipped ? "Not applied (no circuit/support split)" : r.ramp.label)]].map(([k, v]) => `<div class="tile"><div class="k">${k}</div><div class="v sm">${v}</div></div>`).join("")}</div>
+      <table class="t num"><thead><tr><th>Year</th><th>Avg billed units</th><th>Revenue</th><th>Provider cost</th><th>Net</th><th>Capex</th><th>Cash flow</th><th>Cumulative</th></tr></thead><tbody>
+      ${r.yearsArr.map((y, i) => `<tr><td>Y${y.y}</td><td>${Math.round(y.billedAvg)}</td><td>${rfpm$(y.revenue)}</td><td>${rfpm$(y.cost)}</td><td>${rfpm$(y.net)}</td><td>${i === 0 && r.capex ? rfpm$(-r.capex) : "—"}</td><td>${rfpm$(y.net - (i === 0 ? (r.capex || 0) : 0))}</td><td>${rfpm$(y.cumEnd)}</td></tr>`).join("")}
+      <tr class="tot"><td>Total</td><td></td><td>${rfpm$(r.totalRevenue)}</td><td>${rfpm$(r.totalCost)}</td><td>${rfpm$(r.totalRevenue - r.totalCost)}</td><td>${rfpm$(r.capex ? -r.capex : null)}</td><td>${rfpm$(r.profit)}</td><td></td></tr></tbody></table>
+      ${sections.length ? `<h2>Scope highlights</h2><div class="cols">${sections.map((s) => `<div><h3>${E(s.title)}</h3><ul>${s.items.slice(0, 7).map((it) => `<li>${E(it)}</li>`).join("")}${s.items.length > 7 ? `<li class="mut">+${s.items.length - 7} more</li>` : ""}</ul></div>`).join("")}</div>` : ""}
+    `, n++));
+  });
+  // 6. methodology
+  pages.push(page("Methodology", `
+    <h2>How the model works</h2>
+    <ul class="meth">
+      <li>Month by month over the term. Revenue = occupied units × penetration × resident rate. Occupancy leases up at the leasing velocity to stabilized occupancy (new construction) or starts stabilized.</li>
+      <li>Provider cost is charged on all units. Where a provider proposed a ramp and broke out circuit and support, the support fee follows the ramp and the circuit is billed in full; without that split no ramp is assumed (conservative).</li>
+      <li>Provider rates increase each year by the provider's proposed cap, or by the negotiated rate when selected. A provider that did not state an increase is modeled at ${inp.negotiated_escalator_pct}%.</li>
+      <li>No financing: the owner funds the proposed capex up front and pays the monthly rate. Financed: the provider funds the build and the owner pays the financed monthly rate for that term (no capex).</li>
+      <li>Terms a provider did not price are left out rather than counted as $0. Each financed term is totaled over its own length.</li>
+      <li>NPV discounts monthly cash flows at ${inp.discount_rate_pct}% a year. Value = final-year net ÷ cap rate (${(inp.cap_rate * 100).toFixed(2)}%).</li>
+    </ul>
+    <p class="note">Projections are estimates from provider proposals and the assumptions on page 2; they are not a guarantee of results.</p>
+  `, n++));
+  const css = `
+    @page { size: Letter; margin: 0; }
+    * { box-sizing: border-box; } body { margin: 0; font-family: "Inter", "Segoe UI", Arial, sans-serif; color: #1d2633; background: #eef1f5; }
+    .pg { width: 8.5in; height: 11in; padding: 0.55in 0.6in 0.6in; margin: 0.25in auto; background: #fff; position: relative; page-break-after: always; overflow: hidden; box-shadow: 0 2px 10px rgba(0,0,0,.08); }
+    header, footer { position: absolute; left: 0.6in; right: 0.6in; display: flex; justify-content: space-between; font-size: 9px; color: #6b7587; letter-spacing: .03em; }
+    header { top: 0.25in; border-bottom: 1px solid #e3e7ee; padding-bottom: 4px; } footer { bottom: 0.25in; border-top: 1px solid #e3e7ee; padding-top: 4px; }
+    .cover { border-left: 4px solid #1f3864; padding: 6px 0 6px 14px; margin: 8px 0 16px; } .eyebrow { font-size: 10px; text-transform: uppercase; letter-spacing: .12em; color: #5b6575; }
+    h1 { font-size: 26px; margin: 4px 0; color: #1f3864; } h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: #1f3864; margin: 18px 0 8px; } h3 { font-size: 11.5px; margin: 6px 0 4px; }
+    .sub { font-size: 11.5px; color: #4a5568; margin-top: 2px; }
+    .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0; } .tile { border: 1px solid #e3e7ee; border-radius: 6px; padding: 8px 10px; background: #f8fafc; }
+    .tile .k { font-size: 9.5px; text-transform: uppercase; letter-spacing: .05em; color: #6b7587; } .tile .v { font-size: 16px; font-weight: 700; color: #1f3864; margin-top: 2px; } .tile .v.sm { font-size: 12px; }
+    table.t { width: 100%; border-collapse: collapse; font-size: 10.5px; } .t th { text-align: left; background: #1f3864; color: #fff; padding: 5px 6px; font-weight: 600; } .t td { padding: 5px 6px; border-bottom: 1px solid #e8ecf2; vertical-align: top; }
+    .t tr.best td { background: #eefaf3; font-weight: 600; } .t.num td:not(:first-child) { text-align: right; } .t tr.tot td { font-weight: 700; border-top: 2px solid #1f3864; }
+    .t.kv td:nth-child(odd) { color: #5b6575; width: 22%; } .t.cmp td:first-child { color: #5b6575; white-space: nowrap; }
+    .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+    .note { font-size: 10px; color: #5b6575; } .mut { color: #7b8496; font-size: 9.5px; } .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; font-size: 10px; } .cols ul { margin: 0; padding-left: 16px; }
+    .meth { font-size: 11px; line-height: 1.5; } .bar { position: sticky; top: 0; background: #1f3864; color: #fff; padding: 8px 14px; font: 13px Arial; display: flex; gap: 12px; align-items: center; z-index: 5; }
+    .bar button { background: #fff; color: #1f3864; border: 0; border-radius: 4px; padding: 5px 12px; font-weight: 700; cursor: pointer; }
+    @media print { body { background: #fff; } .pg { margin: 0; box-shadow: none; } .bar { display: none; } }`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${E(property.name)} RFP Analysis ${E(TODAY)}</title><style>${css}</style></head><body>
+    <div class="bar"><b>${E(property.name)} RFP Analysis</b><span>${pages.length} pages · choose "Save as PDF" in the print dialog</span><button onclick="window.print()">Save as PDF</button></div>
+    ${pages.join("")}</body></html>`;
+}
+
+function RfpModelSection({ property, proposals, supabaseClient, userEmail }) {
+  const [row, setRow] = useState(undefined);
+  const [f, setF] = useState(null);
+  const [legis, setLegis] = useState([]);
+  const [scen, setScen] = useState("none");
+  const [msg, setMsg] = useState("");
+  const a = (property.program || {}).attributes || {};
+  useEffect(() => {
+    supabaseClient.from("rfp_model_inputs").select("*").eq("property_code", property.code).maybeSingle().then(({ data }) => { setRow(data || null); setF(rfpmInputs(data, property)); });
+    supabaseClient.from("app_state").select("value").eq("key", "legislationTracker").maybeSingle().then(({ data }) => setLegis(((data && data.value) || {}).items || []));
+  }, [property.code]);
+  if (!f) return <div className="dim" style={{ fontSize: 13 }}>Loading model…</div>;
+  const flags = rfpmLegisFlags(legis, a.State, a.City);
+  const list = (proposals || []).filter((p) => p.property_code === property.code && !["declined", "not_pursued"].includes(p.status))
+    .sort((x, y) => String(x.provider || "").localeCompare(String(y.provider || "")));
+  const runs = list.map((p, i) => ({ p, color: RFPM_COLORS[i % RFPM_COLORS.length], r: rfpmProject(p, f, scen) }));
+  const ok = runs.filter((x) => x.r.available), bestNpv = ok.length ? Math.max(...ok.map((x) => x.r.npv)) : null;
+  const set = (k, num) => (e) => setF({ ...f, [k]: e.target.type === "checkbox" ? e.target.checked : (num ? (e.target.value === "" ? "" : Number(e.target.value)) : e.target.value) });
+  const save = async () => {
+    const rec = { property_code: property.code, units: f.units || null, resident_rate: f.resident_rate, resident_fee: f.resident_rate, resident_rate_escalator_pct: f.resident_rate_escalator_pct,
+      escalator_mode: f.escalator_mode, negotiated_escalator_pct: f.negotiated_escalator_pct, stabilized_occupancy_pct: f.stabilized_occupancy_pct, lease_up: f.lease_up,
+      lease_up_units_per_month: f.lease_up_units_per_month, stabilized_penetration_pct: f.stabilized_penetration_pct, adoption_ramp_months: f.adoption_ramp_months,
+      include_backup_circuit: f.include_backup_circuit, office_reduction_monthly: f.office_reduction_monthly, horizon_years: f.horizon_years, discount_rate_pct: f.discount_rate_pct,
+      cap_rate: f.cap_rate, updated_by: userEmail || null, updated_at: new Date().toISOString() };
+    const { error } = await supabaseClient.from("rfp_model_inputs").upsert(rec, { onConflict: "property_code" });
+    setMsg(error ? `Couldn't save: ${error.message}` : "Saved."); if (!error) setRow(rec);
+  };
+  const report = () => {
+    if (!ok.length) { setMsg("Nothing to report for this scenario."); return; }
+    const w = window.open("", "_blank");
+    if (!w) { setMsg("Allow pop-ups to open the report."); return; }
+    w.document.open(); w.document.write(rfpmReportHtml({ property, inp: f, list, flags, scenario: scen, preparedBy: "Greystar Advisory Services" })); w.document.close();
+  };
+  const num = (k, label, step, w) => <label className="rfps-f" style={{ flexBasis: w || 120 }}><span>{label}</span><input className="cl2-input" type="number" step={step || "any"} value={f[k]} onChange={set(k, true)} /></label>;
+  const adjusts = flags.filter((x) => x.adjust && Object.entries(x.adjust).some(([k, v]) => f[k] !== v));
+  const cumSvg = ok.length ? rfpmLineSvg(ok.map((x) => ({ name: x.p.provider, color: x.color, points: [[0, -(x.r.capex || 0)], ...x.r.rows.map((r) => [r.m, r.cum])] })), { w: 760, h: 220, fmtY: (v) => rfpm$(v / 1000) + "k", fmtX: (x) => `Y${Math.round(x / 12)}`, xStep: 12 }) : "";
+  return (
+    <div className="rfps">
+      <div className="rfpm-grid">
+        <div><div className="field-label">Revenue</div><div className="rfps-row">{num("resident_rate", "Resident rate $/unit/mo (1 Gig)", 1)}{num("resident_rate_escalator_pct", "Resident rate increase %/yr", 0.5)}{num("office_reduction_monthly", "Office internet savings $/mo")}</div></div>
+        <div><div className="field-label">Occupancy & adoption</div><div className="rfps-row">
+          <label className="rfps-f" style={{ flexBasis: 120 }}><span>New construction lease-up</span><input type="checkbox" checked={!!f.lease_up} onChange={set("lease_up")} /></label>
+          {num("lease_up_units_per_month", "Leasing velocity units/mo", 1)}{num("stabilized_occupancy_pct", "Stabilized occupancy %", 1)}
+          {num("stabilized_penetration_pct", "Stabilized penetration %", 1)}{num("adoption_ramp_months", "Months to reach penetration", 1)}</div></div>
+        <div><div className="field-label">Provider costs</div><div className="rfps-row">
+          <label className="rfps-f" style={{ flexBasis: 160 }}><span>Rate increases</span><select className="cl2-input" value={f.escalator_mode} onChange={set("escalator_mode")}><option value="proposed">As proposed by each provider</option><option value="negotiated">Negotiated rate for all</option></select></label>
+          {num("negotiated_escalator_pct", "Negotiated / default %/yr", 0.5)}
+          <label className="rfps-f" style={{ flexBasis: 120 }}><span>Include backup circuit</span><input type="checkbox" checked={!!f.include_backup_circuit} onChange={set("include_backup_circuit")} /></label></div></div>
+        <div><div className="field-label">Analysis</div><div className="rfps-row">{num("units", "Units", 1, 90)}{num("horizon_years", "Term, no financing (yrs)", 1)}{num("discount_rate_pct", "Discount rate %", 0.5)}{num("cap_rate", "Cap rate (0.05 = 5%)", 0.0025)}</div></div>
+      </div>
+      <div className="rfps-row" style={{ alignItems: "center" }}><button className="btn-ghost" onClick={save}>Save inputs</button>{msg && <span className="dim" style={{ fontSize: 12 }}>{msg}</span>}</div>
+
+      <div className="rfpm-legis">
+        <div className="field-label" style={{ margin: 0 }}>Regulatory review · {a.State || "state not set"}{a.City ? `, ${a.City}` : ""} (legislation tracker)</div>
+        {!flags.length ? <div className="dim" style={{ fontSize: 12 }}>No tracked measures for this location.</div> : flags.slice(0, 8).map((x) => (
+          <div key={x.id} className={`rfpm-flag ${x.adjust ? "hi" : x.active && x.impact === "High" ? "hi" : x.watch ? "watch" : ""}`}>
+            <b>{x.measure}</b> <span className="dim">({x.jurisdiction} · {x.status})</span> {x.title}{x.countyCheck ? " · confirm the property is in this county" : ""}
+            {x.effect && <div>{x.effect}</div>}
+          </div>))}
+        {adjusts.map((x) => <button key={x.id} className="btn-ghost" style={{ marginTop: 4 }} onClick={() => setF({ ...f, ...x.adjust })}>Apply {x.measure}: {Object.entries(x.adjust).map(([k, v]) => `${k === "stabilized_penetration_pct" ? "stabilized penetration" : k} ${v}%`).join(", ")}</button>)}
+      </div>
+
+      <div className="rfps-row" style={{ alignItems: "center", marginTop: 10 }}>
+        <span className="field-label" style={{ margin: 0 }}>Scenario</span>
+        {RFPM_SCEN.map(([k, l]) => <button key={k} className={String(scen) === String(k) ? "btn-primary" : "btn-ghost"} style={{ padding: "2px 10px" }} onClick={() => setScen(k)}>{l}</button>)}
+        <span style={{ flex: 1 }} />
+        <button className="btn-primary" onClick={report} title="Multi-page client report for the selected scenario; save it as a PDF from the print dialog">PDF report</button>
+      </div>
+      {!list.length ? <div className="dim" style={{ fontSize: 13 }}>No proposals to model yet.</div> : (
+        <div className="tw" style={{ overflowX: "auto" }}>
+          <table className="cl2-table" style={{ width: "100%" }}>
+            <thead><tr><th>Provider</th><th>Owner capex</th><th>Year-1 cost</th><th>Profit over term</th><th>NPV</th><th>{scen === "none" ? "IRR" : "Payback"}</th><th>Stabilized net/yr</th><th>Value @ cap</th><th>Rate increase</th><th>Ramp</th></tr></thead>
+            <tbody>{runs.map(({ p, r, color }) => (
+              <tr key={p.id}>
+                <td><span className="rfpm-dot" style={{ background: color }} />{p.provider}</td>
+                {r.available ? (<>
+                  <td>{r.noCapex ? <span title="No owner capex proposed: modeled with none">Not proposed</span> : rfpm$(r.capex)}</td><td>{rfpm$(r.yearsArr[0].cost)}</td><td>{rfpm$(r.profit)}</td>
+                  <td style={{ fontWeight: r.npv === bestNpv ? 700 : 400, color: r.npv === bestNpv ? "#7ee2a8" : undefined }}>{rfpm$(r.npv)}</td>
+                  <td>{scen === "none" ? rfpmPct(r.irr) : rfpmPay(r.payback)}</td><td>{rfpm$(r.stabNoi)}</td><td>{rfpm$(r.value)}</td>
+                  <td title={r.escSource}>{r.esc}%{r.escSource !== "proposed" ? "*" : ""}</td>
+                  <td title={r.ramp.label}>{r.rampApplied ? "Applied" : r.rampSkipped ? "Needs split" : "—"}</td>
+                </>) : <td colSpan={9} className="dim">{r.reason}</td>}
+              </tr>))}</tbody>
+          </table>
+        </div>
+      )}
+      {cumSvg && <div className="rfpm-chart"><div className="field-label" style={{ margin: "8px 0 2px" }}>Cumulative cash flow</div><div dangerouslySetInnerHTML={{ __html: cumSvg }} /></div>}
+      <div className="dim" style={{ fontSize: 11.5, marginTop: 6 }}>Monthly model: revenue = occupied units × penetration × resident rate; provider rates rise yearly (* = default {f.negotiated_escalator_pct}% where none was proposed or negotiated rate chosen). Unpriced terms are left out, not counted as $0.</div>
+    </div>
+  );
+}
 
 // ---- Provider selection & RFP send (to-do workflow tile + property record) ----
 // Pick providers (multi-select), fill the RFP template once per provider with what the tracker and the
@@ -6364,20 +7183,28 @@ function RfpSendPanel({ property, supabaseClient, userEmail, rfpProposals, compa
   const [extra, setExtra] = useState([]);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
+  const [atpl, setAtpl] = useState(null);
+  const [uplFor, setUplFor] = useState(null);
   const state = String(((property.program || {}).attributes || {}).State || "").toUpperCase();
   const load = async () => {
     if (!supabaseClient) return;
     const [p, t, s] = await Promise.all([
       supabaseClient.from("providers").select("id,name,aliases,active,programs,states_served,always_include,exclude_note,build_to_rent,student_housing,pms_integrations,rfp_to,rfp_cc,business_lead,notes").eq("active", true).order("name"),
-      supabaseClient.from("rfp_templates").select("*").eq("active", true).order("id", { ascending: false }).limit(1),
+      supabaseClient.from("rfp_templates").select("*").eq("active", true).order("id", { ascending: false }),
       supabaseClient.from("rfp_sends").select("*, rfp_send_recipients(*)").eq("property_code", property.code).order("created_at", { ascending: false }),
     ]);
     if (p.error) { setMsg(`Couldn't load providers: ${p.error.message}`); return; }
     setProviders(p.data || []);
-    const tp = (t.data || [])[0] || null; setTpl(tp);
+    const tp = (t.data || []).find((x) => (x.kind || "rfp") === "rfp") || null; setTpl(tp);
+    setAtpl((t.data || []).find((x) => x.kind === "analysis") || null);
     setSends(s.data || []);
     setForm((f) => f || rfpsDefaultForm(property, tp));
-    setSel((cur) => cur.size ? cur : new Set((p.data || []).filter((x) => x.always_include).map((x) => x.id)));
+    // start with: every-RFP providers, providers that answered this property's RFP (template / response), and the latest send's providers
+    const onRfp = (rfpProposals || []).filter((x) => x.property_code === property.code && x.provider_id && x.source === "rfp_template" && !["declined", "not_pursued"].includes(x.status)).map((x) => x.provider_id);
+    const lastSend = (s.data || [])[0];
+    const lastIds = lastSend ? (lastSend.rfp_send_recipients || []).map((r) => r.provider_id) : [];
+    const activeIds = new Set((p.data || []).map((x) => x.id));
+    setSel((cur) => cur.size ? cur : new Set([...(p.data || []).filter((x) => x.always_include).map((x) => x.id), ...onRfp, ...lastIds].filter((id) => activeIds.has(id))));
   };
   useEffect(() => { load(); }, [property.code]);
   if (!providers || !form) return <div className="dim cl2-empty">{msg || "Loading providers…"}</div>;
@@ -6396,14 +7223,19 @@ function RfpSendPanel({ property, supabaseClient, userEmail, rfpProposals, compa
   });
   const fromLine = () => form.contactEmail ? `${form.contactName ? `${form.contactName} ` : ""}<${form.contactEmail}>` : (tpl && tpl.sender_email) || "";
 
-  const uploadTemplate = async (file) => {
+  const uploadTemplate = async (file, which) => {
     if (!file) return;
+    const target = which === "analysis" ? atpl : tpl;
     setBusy(true); setMsg("");
     try {
+      if (!target) throw new Error("No template record to replace.");
       const buf = new Uint8Array(await file.arrayBuffer());
-      await rfpxSheetPaths(await JSZip.loadAsync(buf)).then((m) => { if (!m["Property List (ROVR)"] || !m["RFP Notes"] || !m["RFP Response"]) throw new Error("That workbook isn't the RFP template (needs RFP Notes, RFP Response and Property List (ROVR) tabs)."); });
+      if (which === "analysis") {
+        const sh = await rfpxReadSheets(JSZip, buf);
+        if (!Object.keys(sh).some((n) => Object.values(sh[n]).some((v) => /PROPOSAL SUMMARY/i.test(String(v)))) || !sh.Inputs) throw new Error("That workbook isn't the RFP Financial Analysis (needs Inputs and a PROPOSAL SUMMARY tab).");
+      } else await rfpxSheetPaths(await JSZip.loadAsync(buf)).then((m) => { if (!m["Property List (ROVR)"] || !m["RFP Notes"] || !m["RFP Response"]) throw new Error("That workbook isn't the RFP template (needs RFP Notes, RFP Response and Property List (ROVR) tabs)."); });
       let s = ""; for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
-      const { error } = await supabaseClient.from("rfp_templates").update({ file_b64: btoa(s), file_name: file.name, version: new Date().toISOString().slice(0, 10), updated_at: new Date().toISOString() }).eq("id", tpl.id);
+      const { error } = await supabaseClient.from("rfp_templates").update({ file_b64: btoa(s), file_name: file.name, version: new Date().toISOString().slice(0, 10), updated_at: new Date().toISOString() }).eq("id", target.id);
       if (error) throw new Error(error.message);
       setMsg(`Template replaced with ${file.name}.`); await load();
     } catch (e) { setMsg(e.message); }
@@ -6510,7 +7342,7 @@ function RfpSendPanel({ property, supabaseClient, userEmail, rfpProposals, compa
             <input type="checkbox" checked={sel.has(p.id)} onChange={() => toggle(p.id)} />
             <span className="rfps-name">{p.name}</span>
             {p.always_include && <span className="rfps-tag">every RFP</span>}
-            {touched.has(p.id) && <span className="rfps-tag">on this property</span>}
+            {touched.has(p.id) && <span className="rfps-tag">{mineProps.some((x) => x.provider_id === p.id && x.source === "rfp_template") ? "responded to this RFP" : "on this property"}</span>}
             {(p.pms_integrations || []).length > 0 && <span className="rfps-tag" title="Pre-filled on their RFP">PMS: {p.pms_integrations.join(", ")}</span>}
             {p.exclude_note && <span className="rfps-tag warn">check market</span>}
             {!(p.rfp_to || []).length && !(p.business_lead && p.business_lead.email) && <span className="rfps-tag dimtag">no email</span>}
@@ -6553,11 +7385,14 @@ function RfpSendPanel({ property, supabaseClient, userEmail, rfpProposals, compa
           <div key={s.id} className="rfps-send">
             <div className="rfps-send-head">
               <span><b>{fmtDate(String(s.created_at).slice(0, 10))}</b> · due {s.due_date ? fmtDate(s.due_date) : "—"} · {(s.rfp_send_recipients || []).length} providers</span>
-              <span style={{ display: "flex", gap: 8 }}>
+              <span style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 {s.status === "drafts_created" && <button className="cl2-link" onClick={() => markSent(s)}>Mark all sent</button>}
                 <button className="cl2-link" onClick={() => reminders(s)}>Reminder drafts</button>
+                <button className="cl2-link" onClick={() => setUplFor(uplFor === s.id ? null : s.id)}>Upload responses</button>
+                <button className="cl2-link" onClick={async () => { setMsg("Building the consolidated RFP…"); try { const { data } = await supabaseClient.from("rfp_proposals").select("*").eq("property_code", property.code); const n = await rfpExportConsolidated(supabaseClient, property, data || []); setMsg(`Exported ${n} providers in the RFP Financial Analysis format.`); } catch (e) { setMsg(e.message); } }}>Export consolidated</button>
               </span>
             </div>
+            {uplFor === s.id && <RfpResponseUpload property={property} send={s} supabaseClient={supabaseClient} userEmail={userEmail} onDone={load} onCancel={() => setUplFor(null)} />}
             {(s.rfp_send_recipients || []).map((r) => {
               const p = providers.find((x) => x.id === r.provider_id) || {};
               const st = responded(r.provider_id, s.created_at) && r.draft_status !== "declined" ? "responded" : r.draft_status;
@@ -6575,10 +7410,14 @@ function RfpSendPanel({ property, supabaseClient, userEmail, rfpProposals, compa
         ))}
       </div>}
 
-      <details className="cl2-details">
-        <summary>Template{tpl ? `: ${tpl.file_name || tpl.name}${tpl.file_b64 ? "" : " (file not uploaded yet)"}` : ""}</summary>
-        <div className="dim" style={{ fontSize: 11.5, margin: "4px 0" }}>The blank RFP workbook every draft is built from. Replace it when Scott updates the template; the email text and default requirements are stored with it.</div>
-        <input type="file" accept=".xlsx" disabled={busy || !tpl} onChange={(e) => uploadTemplate(e.target.files && e.target.files[0])} />
+      <details className="cl2-details" open={!!((tpl && !tpl.file_b64) || (atpl && !atpl.file_b64))}>
+        <summary>Templates{((tpl && !tpl.file_b64) || (atpl && !atpl.file_b64)) ? " (upload needed)" : ""}</summary>
+        <div className="dim" style={{ fontSize: 11.5, margin: "4px 0" }}>RFP workbook: every provider draft is built from it (the email text and default requirements are stored with it).</div>
+        <div className="rfps-row" style={{ alignItems: "center" }}><span style={{ fontSize: 12 }}>{tpl && tpl.file_b64 ? tpl.file_name : "Not uploaded"}</span>
+          <input type="file" accept=".xlsx" disabled={busy || !tpl} onChange={(e) => uploadTemplate(e.target.files && e.target.files[0], "rfp")} /></div>
+        <div className="dim" style={{ fontSize: 11.5, margin: "4px 0" }}>Consolidated analysis (Scott's RFP Financial Analysis): Export consolidated fills it with every provider; its financial tab recalculates.</div>
+        <div className="rfps-row" style={{ alignItems: "center" }}><span style={{ fontSize: 12 }}>{atpl && atpl.file_b64 ? atpl.file_name : "Not uploaded"}</span>
+          <input type="file" accept=".xlsx" disabled={busy || !atpl} onChange={(e) => uploadTemplate(e.target.files && e.target.files[0], "analysis")} /></div>
       </details>
     </div>
   );
@@ -11019,6 +11858,10 @@ const RFP_COMPARE = [
   ["bulk_rate", "Bulk rate (owner cost)"], ["speeds", "Speeds"], ["services", "Services"], ["term_text", "Term"],
   ["escalator", "Escalator"], ["door_fee", "Door fee"], ["rev_share", "Revenue share"], ["capex", "Capital / equipment"],
   ["install_timeline", "Install timeline"], ["common_area", "Common areas"], ["exclusivity", "Exclusivity"], ["termination", "Termination"],
+  ["opex_per_unit", "OpEx $/unit/mo (no financing)"], ["circuit_cost_per_unit", "Circuit $/unit/mo"], ["support_fee_per_unit", "Support fee $/unit/mo"],
+  ["backup_circuit_per_unit", "Backup circuit $/unit/mo"], ["capex_lv_conduit", "CapEx: LV / conduit"], ["capex_labor", "CapEx: labor"], ["capex_equipment", "CapEx: equipment"],
+  ["capex_total", "CapEx: total"], ["financed_5yr_per_unit", "5-yr financed $/unit/mo"], ["financed_7yr_per_unit", "7-yr financed $/unit/mo"], ["financed_10yr_per_unit", "10-yr financed $/unit/mo"],
+  ["ramp_up", "Ramp up"], ["pms_integration", "PMS integrations"], ["equipment", "Equipment"], ["ap_wifi_standard", "AP Wi-Fi"],
 ];
 const RFP_EDIT_FIELDS = [
   ["provider", "Provider", "text"], ["status", "Status", "status"], ["source", "Source", "source"], ["source_detail", "Source detail", "text"],
@@ -11039,6 +11882,9 @@ const rfpVal = (p, k) => {
   if (k === "term_text") return v || (p.term_months ? ispTerm(p) : null);
   if (k === "escalator") return v || (p.escalator_pct != null ? `${p.escalator_pct}%` : null);
   if (k === "door_fee") return v || ispMoney(p.door_fee_amount);
+  if (k === "equipment") return Array.isArray(v) && v.length ? v.map((e) => `${e.role}: ${e.model || "?"}${e.qty != null ? ` × ${e.qty}` : ""}`).join("; ") : null;
+  if (/^(capex_)/.test(k) && v != null) return `$${Math.round(Number(v)).toLocaleString("en-US")}`;
+  if (/(_per_unit)$/.test(k) && v != null) return `$${Number(v).toFixed(2)}`;
   return v == null || v === "" ? null : v;
 };
 // RFP Details export: one property (with a side-by-side sheet) or the whole portfolio.
@@ -11250,6 +12096,10 @@ function parseRfpTemplate(wb, property) {
         if (n != null && n > 0) p.f.bulk_rate_amount = Math.round(n * 100) / 100;
       } else if (/^(\d+)[- ]?year term/.test(L) && section === "Financing") {
         if (n != null && n > 0) p.tiers.push({ yrs: Number(L.match(/^(\d+)/)[1]), amt: n });
+      } else if (/^backup circuit/.test(L)) {
+        if (n != null) p.f.backup_circuit_per_unit = Math.round(n * 100) / 100;
+      } else if (/^ramp up/.test(L)) {
+        p.f.ramp_up = rfpCellText(v);
       } else if (/^total capex/.test(L)) {
         p.capexTotal = n != null ? n : null; p.capexText = n != null ? null : rfpCellText(v);
       } else if (/per unit capex/.test(L)) {
@@ -11305,6 +12155,9 @@ function parseRfpTemplate(wb, property) {
     if (p.f.bulk_rate_amount != null) parts.push(`${rfpM2(p.f.bulk_rate_amount)}/unit/mo with no financing`);
     if (p.tiers.length) parts.push(`100% financed: ${p.tiers.map((t) => `${t.yrs}-yr ${rfpM2(t.amt)}`).join(", ")}`);
     if (parts.length) p.f.bulk_rate = parts.join("; ") + (p.notes.length ? ` (${p.notes.join("; ")})` : "");
+    if (p.f.bulk_rate_amount != null) p.f.opex_per_unit = p.f.bulk_rate_amount;
+    p.tiers.forEach((t) => { if ([5, 7, 10].includes(t.yrs)) p.f[`financed_${t.yrs}yr_per_unit`] = Math.round(t.amt * 100) / 100; });
+    if (p.capexTotal != null && p.capexTotal > 0) p.f.capex_total = Math.round(p.capexTotal * 100) / 100;
     if (p.capexTotal != null && p.capexTotal > 0) p.f.capex = `Total capex ${rfpM0(p.capexTotal)}${p.capexUnit ? ` (${rfpM2(p.capexUnit)}/unit)` : ""}`;
     else if (p.capexText && !rfpNoVal(p.capexText)) p.f.capex = p.capexText;
     if (p.wired || p.wireless) p.f.speeds = [p.wired && `In-unit wired ${p.wired}`, p.wireless && `wireless ${p.wireless}`].filter(Boolean).join("; ");
@@ -11315,8 +12168,10 @@ function parseRfpTemplate(wb, property) {
   });
   return { sheet: sheet.name, title, providers: out.filter((p) => p.provider) };
 }
-const RFP_TPL_FIELDS = ["program_type", "services", "term_months", "term_text", "bulk_rate", "bulk_rate_amount", "speeds", "escalator", "escalator_pct", "capex", "common_area", "termination"];
-const RFP_TPL_FIGURES = new Set(["bulk_rate", "bulk_rate_amount", "term_months", "term_text", "escalator", "escalator_pct", "capex", "speeds"]);
+const RFP_TPL_FIELDS = ["program_type", "services", "term_months", "term_text", "bulk_rate", "bulk_rate_amount", "speeds", "escalator", "escalator_pct", "capex", "common_area", "termination",
+  "opex_per_unit", "capex_total", "financed_5yr_per_unit", "financed_7yr_per_unit", "financed_10yr_per_unit", "backup_circuit_per_unit", "ramp_up"];
+const RFP_TPL_FIGURES = new Set(["bulk_rate", "bulk_rate_amount", "term_months", "term_text", "escalator", "escalator_pct", "capex", "speeds",
+  "opex_per_unit", "capex_total", "financed_5yr_per_unit", "financed_7yr_per_unit", "financed_10yr_per_unit", "backup_circuit_per_unit", "ramp_up"]);
 const rfpFieldLabel = (k) => ((RFP_EDIT_FIELDS.find((x) => x[0] === k) || [])[1]) || k.replace(/_/g, " ");
 const rfpBlank = (v) => v == null || v === "" || (Array.isArray(v) && !v.length);
 const rfpSame = (a, b) => {
@@ -11768,6 +12623,8 @@ function RfpDetailsModal({ property, proposals, documents, supabaseClient, userE
   const docs = (documents || []).filter((d) => d.property_code === property.code).sort((a, b) => b.id - a.id);
   const [open, setOpen] = useState(null);
   const [adding, setAdding] = useState(mine.length === 0);
+  const [uploading, setUploading] = useState(false);
+  const [expMsg, setExpMsg] = useState("");
   const openP = open && mine.find((x) => x.id === open.id) || open;
   const rows = RFP_COMPARE.filter(([k]) => mine.some((p) => rfpVal(p, k) != null));
   return (
@@ -11782,6 +12639,7 @@ function RfpDetailsModal({ property, proposals, documents, supabaseClient, userE
           </div>
           <span style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
             <button className="btn-ghost" onClick={() => exportRfpDetails(proposals, [property], property)} title="Download this property's providers side by side, with every itemized term, as an Excel file">Export to Excel</button>
+            <button className="btn-ghost" title="Every provider in Scott's RFP Financial Analysis format (summary + financial tab), ready for the client and re-importable" onClick={async () => { setExpMsg("Building…"); try { const n = await rfpExportConsolidated(supabaseClient, property, proposals); setExpMsg(`Exported ${n} providers.`); } catch (e) { setExpMsg(e.message); } }}>Export consolidated RFP</button>
             <button className="icon-btn" onClick={onClose}><X size={18} /></button>
           </span>
         </div>
@@ -11792,8 +12650,11 @@ function RfpDetailsModal({ property, proposals, documents, supabaseClient, userE
         <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "18px 0 8px" }}>
           <div className="section-header" style={{ margin: 0 }}>Providers ({mine.length})</div>
           <span style={{ flex: 1 }} />
+          {expMsg && <span className="dim" style={{ fontSize: 12 }}>{expMsg}</span>}
+          {!uploading && <button className="btn-ghost" onClick={() => setUploading(true)} title="Returned RFP workbooks, read cell by cell">Upload provider responses</button>}
           {!adding && <button className="btn-primary" onClick={() => setAdding(true)}>+ Add provider details</button>}
         </div>
+        {uploading && <RfpResponseUpload property={property} send={null} supabaseClient={supabaseClient} userEmail={userEmail} onDone={() => onChanged && onChanged()} onCancel={() => setUploading(false)} />}
         {adding && <RfpAddProvider property={property} supabaseClient={supabaseClient} userEmail={userEmail} onCancel={() => setAdding(false)}
           onAdded={(row) => { setAdding(false); if (onChanged) onChanged(); setOpen(row); }} />}
         {mine.length === 0 ? <div className="dim" style={{ fontSize: 13 }}>No provider details yet.</div> : (
@@ -11834,6 +12695,8 @@ function RfpDetailsModal({ property, proposals, documents, supabaseClient, userE
             </table>
           </div>
         )}
+        <div className="section-header" style={{ marginTop: 18 }}>Model</div>
+        <RfpModelSection property={property} proposals={proposals} supabaseClient={supabaseClient} userEmail={userEmail} />
        </div>
       </div>
       {openP && <RfpProposalDetail proposal={openP} property={property} supabaseClient={supabaseClient} onClose={() => setOpen(null)} onChanged={onChanged} />}
