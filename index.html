@@ -6725,17 +6725,27 @@ function rfpModelDefaults(property, row) {
     cap_rate: row && row.cap_rate != null ? Number(row.cap_rate) : 0.05, office_reduction_monthly: row && row.office_reduction_monthly != null ? Number(row.office_reduction_monthly) : 0,
     lease_up_units_per_month: row && row.lease_up_units_per_month != null ? Number(row.lease_up_units_per_month) : "", penetration_pct: row && row.penetration_pct != null ? Number(row.penetration_pct) : "" };
 }
+// The analysis workbook lives on each property record: the newest RFP Financial Analysis uploaded there is the one filled.
+async function rfpPropertyAnalysis(supabaseClient, property) {
+  const { data: docs } = await supabaseClient.from("rfp_documents").select("id,file_path,file_name").eq("property_code", property.code).order("id", { ascending: false });
+  for (const d of docs || []) {
+    if (!d.file_path || !/\.(xlsx|xlsm)$/i.test(d.file_path)) continue;
+    const dl = await supabaseClient.storage.from(ISP_BUCKET).download(d.file_path);
+    if (dl.error || !dl.data) continue;
+    const bytes = new Uint8Array(await dl.data.arrayBuffer());
+    let sheets; try { sheets = await rfpxReadSheets(JSZip, bytes); } catch (e) { continue; }
+    const summary = Object.keys(sheets).find((n) => Object.values(sheets[n]).some((v) => /PROPOSAL SUMMARY/i.test(String(v))));
+    if (summary && sheets.Inputs) return { bytes, sheets, summary };
+  }
+  return null;
+}
 async function rfpExportConsolidated(supabaseClient, property, proposals) {
-  const [t, m] = await Promise.all([
-    supabaseClient.from("rfp_templates").select("*").eq("kind", "analysis").eq("active", true).order("id", { ascending: false }).limit(1),
+  const [found, m] = await Promise.all([
+    rfpPropertyAnalysis(supabaseClient, property),
     supabaseClient.from("rfp_model_inputs").select("*").eq("property_code", property.code).maybeSingle(),
   ]);
-  const tpl = (t.data || [])[0];
-  if (!tpl || !tpl.file_b64) throw new Error("Store the consolidated analysis template first: Documents, RFP templates.");
-  const bytes = rfpsB64ToBytes(tpl.file_b64);
-  const sheets = await rfpxReadSheets(JSZip, bytes);
-  const summary = Object.keys(sheets).find((n) => Object.values(sheets[n]).some((v) => /PROPOSAL SUMMARY/i.test(String(v))));
-  if (!summary) throw new Error("The analysis template has no PROPOSAL SUMMARY tab.");
+  if (!found) throw new Error("No RFP Financial Analysis on this property yet. Upload it under RFP documents on the property record, then export.");
+  const { bytes, sheets, summary } = found;
   const a = (property.program || {}).attributes || {};
   const mi = rfpmInputs(m.data, property);
   const inputs = { ...mi, resident_fee: mi.resident_rate, address: a.Address, city: a.City, state: a.State, zip: a.Zip };
@@ -7147,10 +7157,9 @@ function RfpModelSection({ property, proposals, supabaseClient, userEmail }) {
 }
 
 
-// ---- RFP templates kept in the database (managed in Import / Export) ----
+// ---- RFP template kept in the database (managed in Documents) ----
 const RFP_TPL_KINDS = {
   rfp: { title: "RFP workbook", desc: "The blank RFP every provider draft is built from (RFP Notes, RFP Response and Property List (ROVR) tabs). The email text and default requirements are stored with it." },
-  analysis: { title: "Consolidated RFP analysis", desc: "Scott's RFP Financial Analysis workbook (Inputs, summary and financial tabs). Export consolidated RFP fills it with every provider." },
 };
 async function rfpSaveTemplate(supabaseClient, kind, file) {
   const buf = new Uint8Array(await file.arrayBuffer());
@@ -7242,7 +7251,6 @@ function RfpSendPanel({ property, supabaseClient, userEmail, rfpProposals, compa
   const [extra, setExtra] = useState([]);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
-  const [atpl, setAtpl] = useState(null);
   const [uplFor, setUplFor] = useState(null);
   const state = String(((property.program || {}).attributes || {}).State || "").toUpperCase();
   const load = async () => {
@@ -7255,7 +7263,6 @@ function RfpSendPanel({ property, supabaseClient, userEmail, rfpProposals, compa
     if (p.error) { setMsg(`Couldn't load providers: ${p.error.message}`); return; }
     setProviders(p.data || []);
     const tp = (t.data || []).find((x) => (x.kind || "rfp") === "rfp") || null; setTpl(tp);
-    setAtpl((t.data || []).find((x) => x.kind === "analysis") || null);
     setSends(s.data || []);
     setForm((f) => f || rfpsDefaultForm(property, tp));
     // start with: every-RFP providers, providers that answered this property's RFP (template / response), and the latest send's providers
@@ -7450,8 +7457,8 @@ function RfpSendPanel({ property, supabaseClient, userEmail, rfpProposals, compa
         ))}
       </div>}
 
-      {((tpl && !tpl.file_b64) || (atpl && !atpl.file_b64)) && <div className="cl2-guide" style={{ fontStyle: "normal" }}>
-        {[tpl && !tpl.file_b64 && "RFP workbook", atpl && !atpl.file_b64 && "consolidated analysis"].filter(Boolean).join(" and ")} template not stored yet: upload it once in Documents (RFP templates). It's kept in the tracker after that.</div>}
+      {tpl && !tpl.file_b64 && <div className="cl2-guide" style={{ fontStyle: "normal" }}>
+        RFP workbook not stored yet: upload it once in Documents (RFP templates). It's kept in the tracker after that.</div>}
     </div>
   );
 }
